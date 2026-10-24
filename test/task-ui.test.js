@@ -118,10 +118,10 @@ test('localized questions and answers continue the same provider session, and ca
   const calls = [];
   const saved = [];
   let questionsAsked = 0;
-  const followupQuestion = { id: 'details', question: 'Anything else to include?', options: [] };
+  const followupQuestion = { id: 'directory', question: 'Where should I save the result?', options: [] };
   const followupBlock = '```discord-question\n' + JSON.stringify({ questions: [followupQuestion] }) + '\n```';
   const controller = new AbortController();
-  const result = await runInteractive({ prompt: 'Build a page', signal: controller.signal, onSession: (id) => saved.push(id),
+  const result = await runInteractive({ prompt: 'Ask about the design and save location before building the page', signal: controller.signal, onSession: (id) => saved.push(id),
     runTurn: async (prompt, sessionId) => {
       calls.push({ prompt, sessionId });
       return { text: calls.length === 1 ? localizedBlock : calls.length === 2 ? followupBlock : 'I built it.', sessionId: 'same-session' };
@@ -133,13 +133,13 @@ test('localized questions and answers continue the same provider session, and ca
         return { answers: { style: { answers: ['Simple'] } } };
       }
       assert.equal(questions[0].question, followupQuestion.question);
-      return { answers: { details: { answers: ['Support mobile screens'] } } };
+      return { answers: { directory: { answers: ['/tmp/page-test'] } } };
     } });
   assert.equal(result.text, 'I built it.');
   assert.equal(calls[1].sessionId, 'same-session');
   assert.match(calls[1].prompt, /Simple/);
   assert.equal(calls[2].sessionId, 'same-session');
-  assert.match(calls[2].prompt, /Support mobile screens/);
+  assert.match(calls[2].prompt, /\/tmp\/page-test/);
   assert.equal(questionsAsked, 2);
   assert.deepEqual(saved, ['same-session', 'same-session', 'same-session']);
   let turns = 0;
