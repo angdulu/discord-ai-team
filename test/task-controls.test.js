@@ -182,7 +182,7 @@ test('ordinary chat questions finish the turn and the next message resumes the s
   await ui.send('Ask about the design before building the page');
   await until(() => ui.target.sent.some((message) => message.content === 'What design do you want?'));
   assert.equal(calls.length, 1);
-  assert.equal(calls[0][0], 'Request from User:\nAsk about the design before building the page');
+  assert.equal(calls[0][0], 'Ask about the design before building the page');
   assert.equal(calls[0][8].onQuestion, undefined);
   assert.equal(JSON.parse(fs.readFileSync(path.join(ui.stateDir, 'test.sessions.json'))).channel, 'session');
   assert.deepEqual(controls(ui.target.sent.find((message) => message.content === 'What design do you want?')), []);
@@ -190,7 +190,7 @@ test('ordinary chat questions finish the turn and the next message resumes the s
   await until(() => ui.target.sent.some((message) => message.content === 'I kept it simple.'));
   assert.equal(calls.length, 2);
   assert.equal(calls[1][1], 'session');
-  assert.equal(calls[1][0], 'Request from User:\nKeep it simple');
+  assert.equal(calls[1][0], 'Keep it simple');
   const panel = await ui.click('', { kind: 'command', commandName: 'panel' });
   assert.match(panel.response.content, /Test Bot controls/);
   assert.equal(panel.response.flags, require('discord.js').MessageFlags.Ephemeral);
