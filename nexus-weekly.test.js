@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const {
   choose, weekKey, expectedWeekKey, annotateQuota,
-  maintenancePrompt, invoke, workerOutcome, deliverAny, checkWeeklyAlert, nightlySummary, toolUpdates,
+  maintenancePrompt, invoke, workerOutcome, deliverAny, sendChunkedDm, checkWeeklyAlert, nightlySummary, toolUpdates,
 } = require('./scripts/nexus-weekly.cjs');
 
 const snapshots = [{ bot: 'a', models: [{ id: 'model@high' }], usage: { sections: [{ buckets: [{ left: 50 }] }] } }];
@@ -179,4 +179,24 @@ test('tool update line reports outdated CLI and skills, and unknowns without thr
   const offline = async () => { throw new Error('down'); };
   assert.equal(await toolUpdates(root, { exec: async () => null, getJson: offline }),
     'Tool updates: No updates confirmed · Unavailable: agent-desktop CLI (Mac unavailable), agent-desktop skill (GitHub unavailable)');
+});
+
+test('sendChunkedDm splits long reports past 1900 chars without truncating and derives per-chunk nonces', async () => {
+  const posted = [];
+  const longText = 'Weekly Nexus briefing\n' + Array.from({ length: 45 }, (_, i) => `Item ${i + 1}: ${'x'.repeat(55)}`).join('\n');
+  assert.ok(longText.length > 2500);
+  const firstId = await sendChunkedDm(async body => {
+    posted.push(body);
+    return { id: `msg-${posted.length}` };
+  }, longText, '1795300000000');
+  assert.equal(firstId, 'msg-1');
+  assert.ok(posted.length >= 2);
+  for (const body of posted) {
+    assert.ok(body.content.length <= 1900);
+    assert.deepEqual(body.allowed_mentions, { parse: [] });
+    assert.equal(body.enforce_nonce, true);
+  }
+  assert.equal(posted[0].nonce, '1795300000000');
+  assert.equal(posted[1].nonce, '1795300000001');
+  assert.equal(posted.map(b => b.content).join(''), longText);
 });
