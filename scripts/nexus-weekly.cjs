@@ -234,6 +234,11 @@ async function toolUpdates(root, { macHost = process.env.NEXUS_MAC_HOST || 'demo
   return (updates.length ? '🔧 ' : '') + 'Tool updates: ' + parts.join(' · ');
 }
 
+// The pulse file keeps the router's full reasoning; the DM shows only the chosen model.
+function briefingDm(section) {
+  return 'Weekly Nexus briefing\n' + section.trim().replace(/^(Routing: [^\n]*?) — [^\n]*$/m, '$1');
+}
+
 function atomic(file, value) {
   const temporary = file + '.' + process.pid + '.tmp';
   fs.writeFileSync(temporary, JSON.stringify(value, null, 2), { mode: 0o600 });
@@ -250,10 +255,16 @@ Re-read immediately before exact edits; append shared log/lessons entries withou
 Do not edit protected notes or drafts, delete/move/rename/split content,
 modify code, change tools/accounts/schedules, contact anyone, or run sync.py (the wrapper runs it once).
 If a fix needs the workspace owner's decision, report it. Report activity only when supported by the records.
-Combine the maintenance result and Sunday pulse in concise Korean (under 1400 characters):
-what changed; engineering output and recorded project milestones this week;
-top three evidence-backed priorities for next week; items needing the workspace owner's decision.
-Mark agent suggestions as suggestions. Cite vault files as relative paths in backticks.
+Write the summary in concise, conversational English (under 700 characters),
+one line per item, no preamble or report-style prose, in this order:
+1. Last week's priorities: the three priorities in the newest "## Week of" section of nexus/notes/nexus-weekly-pulse.md,
+   each marked ✅ done / ⏳ in progress / ❌ not done with a few words of evidence from nexus/log.md or the pages.
+   If a priority was also ❌ the week before, suggest dropping or replacing it. Skip this part if there is no earlier week.
+2. Maintenance: one line on what you changed; details belong in nexus/log.md, not here.
+3. This week: engineering output and recorded project milestones, at most two lines.
+4. Next week: three evidence-backed priorities, one line each, marked [proposed].
+5. Decisions needed: only if any, one line each.
+Cite at most one vault file per line, as a relative path in backticks.
 Log one sync operation including the exact marker ${marker}; reflect only when there is a real lesson.
 Return ONLY JSON {"status":"completed" or "blocked","summary":"English summary above"}.
 Use blocked if reads, edits or required logging failed. Do not claim completion without recording the marker.
@@ -434,7 +445,7 @@ Task: ${prompt}` }, 120000);
     const section = fullReport.split('## Week of ' + state.week + '\n')[1]?.split('\n## Week of ')[0];
     if (!section) throw new Error('Saved weekly summary missing');
     state.messageId = await deliverAny([state.choice.bot, config.router?.bot, ...(config.bots || [])],
-      config.recipient, 'Weekly Nexus briefing\n' + section.trim(), String(Date.parse(state.startedAt)));
+      config.recipient, briefingDm(section), String(Date.parse(state.startedAt)));
     if (state.choice.notice) {
       const noticesFile = path.join(config.stateDir, 'notices.json');
       const notices = fs.existsSync(noticesFile) ? JSON.parse(fs.readFileSync(noticesFile, 'utf8')) : [];
@@ -458,5 +469,5 @@ Task: ${prompt}` }, 120000);
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
 module.exports = {
   choose, weekKey, expectedWeekKey, annotateQuota, applicableBuckets,
-  maintenancePrompt, invoke, workerOutcome, deliverAny, sendChunkedDm, checkWeeklyAlert, nightlySummary, toolUpdates,
+  maintenancePrompt, invoke, workerOutcome, deliverAny, sendChunkedDm, checkWeeklyAlert, nightlySummary, toolUpdates, briefingDm,
 };
