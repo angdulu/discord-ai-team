@@ -168,19 +168,23 @@ test('nightly summary counts the last 7 KST days from the first recorded run', (
     '밤 정리: 6일 중 5일 실행 (저장 3 · 질문 1 · 대화 없음 1 · 보류 1 · 실패/경고 1) · ⚠️ 미실행 1일');
 });
 
-test('tool update line reports outdated CLI and skills, and unknowns without throwing', async () => {
+test('tool update line reports outdated tools and skills, and unknowns without throwing', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tools-'));
-  fs.writeFileSync(path.join(root, 'skills-lock.json'), JSON.stringify({ skills: { 'agent-desktop': {
-    source: 'o/r', sourceType: 'github', skillPath: 'skills/agent-desktop/SKILL.md', commit: 'abc' } } }));
-  const mac = async () => 'agent-desktop 1.3.1\n';
-  const outdated = async url => url.includes('npmjs') ? { version: '1.4.0' } : { files: [{ filename: 'skills/agent-desktop/SKILL.md' }] };
-  assert.equal(await toolUpdates(root, { exec: mac, getJson: outdated }),
-    "🔧 도구 업데이트: agent-desktop CLI 1.3.1 → 1.4.0 · agent-desktop 스킬 새 버전 — 답장으로 '올려'");
-  const current = async url => url.includes('npmjs') ? { version: '1.3.1' } : { files: [{ filename: 'src/main.rs' }] };
-  assert.equal(await toolUpdates(root, { exec: mac, getJson: current }), '도구 업데이트: 모두 최신');
+  const skillText = '---\nname: ardia\n---\n';
+  const hash = text => require('crypto').createHash('sha256').update(text).digest('hex');
+  const lock = ardiaHash => fs.writeFileSync(path.join(root, 'skills-lock.json'), JSON.stringify({ skills: {
+    'some-skill': { source: 'o/r', sourceType: 'github', skillPath: 'skills/some-skill/SKILL.md', commit: 'abc' },
+    ardia: { sourceType: 'ardia-cli', computedHash: ardiaHash } } }));
+  const mac = text => async (cmd, args) => args.at(-1).includes('skills get') ? text : '0.2.48\n';
+  const outdated = async url => url.includes('releases') ? { tag_name: 'v0.2.49' } : { files: [{ filename: 'skills/some-skill/SKILL.md' }] };
+  lock(hash(skillText));
+  assert.equal(await toolUpdates(root, { exec: mac(skillText + 'changed'), getJson: outdated }),
+    "🔧 도구 업데이트: Ardia 0.2.48 → 0.2.49 · some-skill 스킬 새 버전 · ardia 스킬 새 버전 (vault 사본 다시 복사) — 답장으로 '올려'");
+  const current = async url => url.includes('releases') ? { tag_name: 'v0.2.48' } : { files: [{ filename: 'src/main.rs' }] };
+  assert.equal(await toolUpdates(root, { exec: mac(skillText), getJson: current }), '도구 업데이트: 모두 최신');
   const offline = async () => { throw new Error('down'); };
   assert.equal(await toolUpdates(root, { exec: async () => null, getJson: offline }),
-    '도구 업데이트: 확인된 새 버전 없음 · 확인 못함: agent-desktop CLI (Mac 꺼짐/응답 없음), agent-desktop 스킬 (GitHub 응답 없음)');
+    '도구 업데이트: 확인된 새 버전 없음 · 확인 못함: Ardia (Mac 꺼짐/응답 없음), some-skill 스킬 (GitHub 응답 없음), ardia 스킬 (Mac 꺼짐/응답 없음)');
 });
 
 test('sendChunkedDm splits long reports past 1900 chars without truncating and derives per-chunk nonces', async () => {

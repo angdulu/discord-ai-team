@@ -2,6 +2,7 @@
 // One weekly maintenance + pulse turn. Conversation preferences are never loaded or changed.
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { REST, Routes } = require('discord.js');
 const { markdownChunks } = require('../src/markdown-chunks');
@@ -186,8 +187,12 @@ function nightlySummary(dir, now = new Date()) {
 // One deterministic line on external tools the agents depend on (Andrew, 2026-11-24).
 // Report only: updating stays Andrew's call, because a changed CLI or a replaced macOS
 // binary can break GUI work mid-task. A sleeping Mac or a failed request becomes
-// "확인 못함", never a thrown error. Skills come from the vault's skills-lock.json.
-const TOOL_CLIS = [{ name: 'agent-desktop', npm: 'agent-desktop', mac: '/opt/homebrew/bin/agent-desktop' }];
+// "확인 못함", never a thrown error. Skills come from the vault's skills-lock.json:
+// GitHub skills compare commits; `ardia-cli` skills (copied from `ardia skills get` on the Mac,
+// Andrew 2026-11-30) compare the hash of the Mac's current skill text with the lock.
+const TOOL_CLIS = [{ name: 'Ardia', mac: 'defaults read /Applications/Ardia.app/Contents/Info.plist CFBundleShortVersionString',
+  latest: 'https://api.github.com/repos/ardia-browser/ardia/releases/latest', pick: d => d.tag_name?.replace(/^v/, '') }];
+const ARDIA_SKILL_CMD = '~/.local/bin/ardia skills get';
 
 function run(command, args, timeoutMs = 20000) {
   return new Promise(resolve => {
@@ -209,18 +214,25 @@ async function fetchJson(url) {
 
 async function toolUpdates(root, { macHost = 'andrew@100.76.111.84', exec = run, getJson = fetchJson } = {}) {
   const updates = [], unknown = [];
+  const onMac = command => exec('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', macHost, command]).catch(() => null);
   for (const tool of TOOL_CLIS) {
     const [installed, latest] = await Promise.all([
-      exec('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', macHost, tool.mac + ' --version'])
-        .then(out => out?.match(/\d+\.\d+\.\d+/)?.[0] || null, () => null),
-      getJson('https://registry.npmjs.org/' + tool.npm + '/latest').then(d => d.version || null, () => null),
+      onMac(tool.mac).then(out => out?.match(/\d+\.\d+\.\d+/)?.[0] || null),
+      getJson(tool.latest).then(d => tool.pick(d) || null, () => null),
     ]);
-    if (!installed || !latest) unknown.push(`${tool.name} CLI (${installed ? 'npm 응답 없음' : 'Mac 꺼짐/응답 없음'})`);
-    else if (installed !== latest) updates.push(`${tool.name} CLI ${installed} → ${latest}`);
+    if (!installed || !latest) unknown.push(`${tool.name} (${installed ? '최신 버전 응답 없음' : 'Mac 꺼짐/응답 없음'})`);
+    else if (installed !== latest) updates.push(`${tool.name} ${installed} → ${latest}`);
   }
   let skills = {};
   try { skills = JSON.parse(fs.readFileSync(path.join(root, 'skills-lock.json'), 'utf8')).skills || {}; } catch {}
   for (const [name, skill] of Object.entries(skills)) {
+    if (skill.sourceType === 'ardia-cli') {
+      const text = await onMac(ARDIA_SKILL_CMD);
+      if (!text) unknown.push(`${name} 스킬 (Mac 꺼짐/응답 없음)`);
+      else if (crypto.createHash('sha256').update(text).digest('hex') !== skill.computedHash)
+        updates.push(`${name} 스킬 새 버전 (vault 사본 다시 복사)`);
+      continue;
+    }
     if (skill.sourceType !== 'github' || !skill.commit) { unknown.push(`${name} 스킬 (lock에 커밋 없음)`); continue; }
     const dir = path.posix.dirname(skill.skillPath) + '/';
     try {
