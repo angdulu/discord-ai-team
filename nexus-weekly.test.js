@@ -168,19 +168,23 @@ test('nightly summary counts the last 7 KST days from the first recorded run', (
     'Nightly maintenance: ran on 5 of 6 days (saved 3 · questions 1 · no conversations 1 · deferred 1 · failures or warnings 1) · ⚠️ days missed: 1');
 });
 
-test('tool update line reports outdated CLI and skills, and unknowns without throwing', async () => {
+test('tool update line reports outdated tools and skills, and unknowns without throwing', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tools-'));
-  fs.writeFileSync(path.join(root, 'skills-lock.json'), JSON.stringify({ skills: { 'agent-desktop': {
-    source: 'o/r', sourceType: 'github', skillPath: 'skills/agent-desktop/SKILL.md', commit: 'abc' } } }));
-  const mac = async () => 'agent-desktop 1.3.1\n';
-  const outdated = async url => url.includes('npmjs') ? { version: '1.4.0' } : { files: [{ filename: 'skills/agent-desktop/SKILL.md' }] };
-  assert.equal(await toolUpdates(root, { exec: mac, getJson: outdated }),
-    "🔧 Tool updates: agent-desktop CLI 1.3.1 → 1.4.0 · agent-desktop skill update available — reply to request an update");
-  const current = async url => url.includes('npmjs') ? { version: '1.3.1' } : { files: [{ filename: 'src/main.rs' }] };
-  assert.equal(await toolUpdates(root, { exec: mac, getJson: current }), 'Tool updates: Everything is up to date');
+  const skillText = '---\nname: ardia\n---\n';
+  const hash = text => require('crypto').createHash('sha256').update(text).digest('hex');
+  const lock = ardiaHash => fs.writeFileSync(path.join(root, 'skills-lock.json'), JSON.stringify({ skills: {
+    'some-skill': { source: 'o/r', sourceType: 'github', skillPath: 'skills/some-skill/SKILL.md', commit: 'abc' },
+    ardia: { sourceType: 'ardia-cli', computedHash: ardiaHash } } }));
+  const mac = text => async (cmd, args) => args.at(-1).includes('skills get') ? text : '0.2.48\n';
+  const outdated = async url => url.includes('releases') ? { tag_name: 'v0.2.49' } : { files: [{ filename: 'skills/some-skill/SKILL.md' }] };
+  lock(hash(skillText));
+  assert.equal(await toolUpdates(root, { exec: mac(skillText + 'changed'), getJson: outdated }),
+    "🔧 Tool updates: Ardia 0.2.48 → 0.2.49 · some-skill skill update available · ardia skill update available (copy the updated skill into the workspace) — reply to request an update");
+  const current = async url => url.includes('releases') ? { tag_name: 'v0.2.48' } : { files: [{ filename: 'src/main.rs' }] };
+  assert.equal(await toolUpdates(root, { exec: mac(skillText), getJson: current }), 'Tool updates: Everything is up to date');
   const offline = async () => { throw new Error('down'); };
   assert.equal(await toolUpdates(root, { exec: async () => null, getJson: offline }),
-    'Tool updates: No updates confirmed · Unavailable: agent-desktop CLI (Mac unavailable), agent-desktop skill (GitHub unavailable)');
+    'Tool updates: No updates confirmed · Unavailable: Ardia (Mac unavailable), some-skill skill (GitHub unavailable), ardia skill (Mac unavailable)');
 });
 
 test('sendChunkedDm splits long reports past 1900 chars without truncating and derives per-chunk nonces', async () => {
