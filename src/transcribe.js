@@ -7,7 +7,7 @@ const MAX_AUDIO = 2;
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 const TRANSCRIBE_TIMEOUT_MS = 3 * 60 * 1000;
 // A cheap, fast Gemini model is enough for dictation; override with TRANSCRIBE_MODEL.
-const DEFAULT_MODEL = 'gemini-3.8-flash-medium';
+const DEFAULT_MODEL = 'gemini-4-hydrogen-low';
 
 function transcribePrompt(files) {
   const list = files.map((file, i) => `${i + 1}. ${file}`).join('\n');
