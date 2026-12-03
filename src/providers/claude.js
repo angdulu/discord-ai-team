@@ -13,7 +13,7 @@ const MODELS = [
   { key: 'opus', label: 'Claude Opus', alias: 'opus', efforts: EFFORTS },
   { key: 'fable', label: 'Claude Fable', alias: 'fable', efforts: EFFORTS },
   { key: 'haiku', label: 'Claude Haiku', alias: 'haiku', efforts: null },
-].map((m) => ({ ...m, defaultEffort: 'high', id: (e) => (e ? `${m.alias}@${e}` : m.alias) }));
+].map((m) => ({ ...m, defaultEffort: 'medium', id: (e) => (e ? `${m.alias}@${e}` : m.alias) }));
 
 function modelsFromCatalog(catalog) {
   if (!Array.isArray(catalog?.models)) throw new Error('unexpected Claude model catalog');
@@ -35,7 +35,7 @@ function modelsFromCatalog(catalog) {
         ? resolvedName ? `${resolvedName} (account default)` : 'Account default (name unavailable)'
         : entry.displayName || entry.value,
       efforts,
-      defaultEffort: efforts?.includes('high') ? 'high' : efforts?.[0],
+      defaultEffort: efforts?.includes('medium') ? 'medium' : efforts?.includes('high') ? 'high' : efforts?.[0],
       id: (effort) => effort ? `${entry.value}@${effort}` : entry.value,
       displayId: (effort) => effort ? `${entry.resolvedModel || entry.value}@${effort}` : entry.resolvedModel || entry.value,
     };
