@@ -34,6 +34,24 @@ test('debate prompt lists only available agents with their exact Discord mention
   assert.match(instructions, /Do not invent an agent/);
 });
 
+test('a peer response must label each point before adding new ones', () => {
+  const peers = [{ name: 'Claudebot', displayName: 'Claude', id: '123' }];
+  assert.doesNotMatch(debatePeerInstructions(peers), /Partly agree/);
+  const instructions = debatePeerInstructions(peers, { respondingToPeer: true });
+  assert.match(instructions, /Claude: <@123>/);
+  assert.match(instructions, /Agree, Disagree, or Partly agree/);
+});
+
+test('the final debate turn drops the handoff list and asks for a summary', () => {
+  const peers = [{ name: 'Claudebot', displayName: 'Claude', id: '123' }];
+  const instructions = debatePeerInstructions(peers, { respondingToPeer: true, finalTurn: true });
+  assert.doesNotMatch(instructions, /<@123>|Agents available/);
+  assert.match(instructions, /final debate turn/);
+  assert.match(instructions, /Agreed:/);
+  assert.match(instructions, /Still open:/);
+  assert.match(instructions, /Partly agree/);
+});
+
 test('an invalid closing handoff is routed to a real peer in a bot debate turn', () => {
   const peers = [
     { name: 'Claudebot', displayName: 'Claude', id: '123' },

@@ -876,11 +876,15 @@ function startBot({
       catch (error) { await message.channel.send(`[${name}] Error: ${error.message}`); return; }
       if (task.status === 'cancelled' || (stopGen[key] || 0) !== gen || (message.author.bot && stopped[key])) return;
       if (optionalReply && (stopped[key] || !autoParticipationSetting(readSettings(), message.guild.id, key))) return;
+      // this reply is the last debate turn: a human's first reply when the limit is 1, else turn turns+1 of maxTurns
+      let finalTurn = maxTurns <= 1;
       if (message.author.bot) {
         // a bot-triggered turn may have waited in the queue while the debate hit its limit
         if (!debateSetting(readSettings(), message.guild.id, key).enabled) return;
         const { turns, noticed } = await botTurnsSinceHuman(message, { latest: true, since: resets[key]?.at });
-        if (noticed || turns >= debateSetting(readSettings(), message.guild.id, key).maxTurns) return;
+        const turnLimit = debateSetting(readSettings(), message.guild.id, key).maxTurns;
+        if (noticed || turns >= turnLimit) return;
+        finalTurn = turns >= turnLimit - 1;
       }
       task.status = 'running';
       task.startedAt = Date.now();
@@ -950,7 +954,7 @@ function startBot({
           optionalReply && 'This is an unmentioned channel message. Follow the channel instructions to decide whether to participate. To stay silent, return exactly [[SKIP]] with no other text and do not use tools or perform actions. A reply is optional.',
           configuredPrompt?.serverText && `Agent instructions for this server:\n${configuredPrompt.serverText}`,
           configuredPrompt?.channelText && `Role and instructions for this channel:\n${configuredPrompt.channelText}`,
-          isDebate && debatePeerInstructions(debatePeers),
+          isDebate && debatePeerInstructions(debatePeers, { respondingToPeer: message.author.bot || Boolean(handoff), finalTurn }),
           history && `Recent messages in this Discord channel since your last reply (context only):\n${history}`,
           replied && `The user is replying to this message (context only):\n${replied}`,
           waitFor.length && `Replies from the agents mentioned before you in this request:\n${handoff || '(none arrived in time)'}`,
@@ -1045,7 +1049,7 @@ function startBot({
           }
           stopTyping();
           const reply = isDebate
-            ? resolveDebateHandoff(text || '(empty response)', debatePeers, { recoverInvalidHandoff: message.author.bot })
+            ? resolveDebateHandoff(text || '(empty response)', debatePeers, { recoverInvalidHandoff: message.author.bot && !finalTurn })
             : text || '(empty response)';
           if (progress) await progress.cancel();
           if (draft && !isDebate) await draft.finish(message, reply);

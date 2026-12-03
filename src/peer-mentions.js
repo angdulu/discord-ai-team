@@ -29,13 +29,27 @@ function availablePeers(peers) {
   return peers.filter((peer) => /^\d+$/.test(String(peer.id || '')));
 }
 
-function debatePeerInstructions(peers) {
+const PEER_REVIEW_RULES = "Before adding anything new, go through the previous agent's main points one by one " +
+  'and label each Agree, Disagree, or Partly agree, with a one-line reason. ' +
+  'Do not agree just to be polite. Disagree when you have a concrete reason. ' +
+  'Then add only what is new or missing.';
+
+const FINAL_TURN_RULES = 'This is the final debate turn. Do not hand off or mention another agent. ' +
+  'End with:\nAgreed: ...\nStill open: ... (each side\'s position in one line)';
+
+function debatePeerInstructions(peers, { respondingToPeer = false, finalTurn = false } = {}) {
   const available = availablePeers(peers);
   if (!available.length) return '';
-  return `Agents available for the next debate turn:\n${available.map((peer) =>
-    `- ${peer.displayName || peer.name || peer.username}: <@${peer.id}>`).join('\n')}\n` +
-    'To invite another turn, address one of these agents with its exact <@ID> mention. ' +
-    'Do not invent an agent or use a plain @name. Only the listed agents can receive a handoff.';
+  const parts = [];
+  if (!finalTurn) {
+    parts.push(`Agents available for the next debate turn:\n${available.map((peer) =>
+      `- ${peer.displayName || peer.name || peer.username}: <@${peer.id}>`).join('\n')}\n` +
+      'To invite another turn, address one of these agents with its exact <@ID> mention. ' +
+      'Do not invent an agent or use a plain @name. Only the listed agents can receive a handoff.');
+  }
+  if (respondingToPeer) parts.push(PEER_REVIEW_RULES);
+  if (finalTurn) parts.push(FINAL_TURN_RULES);
+  return parts.join('\n\n');
 }
 
 function resolveDebateHandoff(text, peers, { recoverInvalidHandoff = false } = {}) {
