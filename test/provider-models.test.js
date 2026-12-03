@@ -40,6 +40,8 @@ test('Claude discovery keeps aliases and derives effort options from the CLI', (
   assert.equal(models.find((model) => model.key === 'sonnet').id('high'), 'sonnet@high');
   assert.equal(new Set(models.map((model) => model.key)).size, models.length);
   assert.deepEqual(models.find((model) => model.key === 'fable').efforts, ['medium']);
+  assert.equal(models.find((model) => model.key === 'fable').defaultEffort, 'medium');
+  assert.equal(models.find((model) => model.key === 'sonnet').defaultEffort, 'high');
   assert.equal(models.find((model) => model.key === 'fable').id('medium'), 'claude-fable-new@medium');
   assert.equal(models.find((model) => model.key === 'haiku').efforts, null);
   assert.ok(models.find((model) => model.key === 'claude-new-family'));
