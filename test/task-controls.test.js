@@ -863,7 +863,7 @@ test('panel opens ephemerally with Post and posts a persistent channel panel wit
   assert.equal(opened.deferOptions.flags, MessageFlags.Ephemeral);
   assert.match(opened.response.content, /Use \*\*Post\*\*/);
   assert.deepEqual(controls(opened.response).map((item) => item.label),
-    ['Agent settings', 'Model', 'Usage', 'Post', 'New conversation', 'Resume', 'Rename', 'Refresh']);
+    ['Agent settings', 'Model', 'Usage', 'New conversation', 'Resume', 'Rename', 'Refresh', 'Post']);
   const legacyMenu = await ui.click('', { kind: 'context', commandName: 'Panel' });
   assert.equal(legacyMenu.deferOptions.flags, MessageFlags.Ephemeral);
 

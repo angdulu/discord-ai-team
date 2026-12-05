@@ -10,18 +10,19 @@ test('panel is the only registered command', () => {
   ]);
 });
 
-test('the main panel keeps settings, model, usage, and conversation shortcuts in two rows', () => {
+test('the main panel keeps settings, conversation, and panel actions in three compact rows', () => {
   const publicIds = new Set(controlComponents()
     .flatMap((row) => row.toJSON().components.map((component) => component.custom_id)));
   assert.deepEqual(publicIds, new Set(['control:settings', 'control:model', 'control:usage',
     'control:new', 'control:resume', 'control:rename', 'control:refresh-panel']));
   const ephemeralIds = new Set(controlComponents({ ephemeral: true })
     .flatMap((row) => row.toJSON().components.map((component) => component.custom_id)));
-  assert.deepEqual(ephemeralIds, new Set(['control:settings', 'control:model', 'control:usage', 'control:post-panel',
-    'control:new', 'control:resume', 'control:rename', 'control:refresh-panel']));
-  assert.equal(controlComponents().length, 2);
-  assert.ok(controlComponents().every((row) => row.toJSON().components.length <= 5));
-  assert.ok(controlComponents({ ephemeral: true }).every((row) => row.toJSON().components.length <= 5));
+  assert.deepEqual(ephemeralIds, new Set(['control:settings', 'control:model', 'control:usage',
+    'control:new', 'control:resume', 'control:rename', 'control:refresh-panel', 'control:post-panel']));
+  assert.equal(controlComponents().length, 3);
+  assert.equal(controlComponents({ ephemeral: true }).length, 3);
+  assert.ok(controlComponents().every((row) => row.toJSON().components.length <= 3));
+  assert.ok(controlComponents({ ephemeral: true }).every((row) => row.toJSON().components.length <= 3));
 });
 
 test('registration recognizes retired commands for removal without claiming unrelated commands', () => {
