@@ -32,7 +32,8 @@ const { debatePeerInstructions, resolveDebateHandoff } = require('./peer-mention
 const { createCliMaintenance } = require('./cli-maintenance');
 const { REGISTRY_FILE, createAgentRegistration } = require('./agent-registry');
 const { markdownChunks, codeCopyChunks, stripCodeCopyMarkers } = require('./markdown-chunks');
-const { panelView, usageComponents, usageAllComponents, taskComponents, inputModal, createTaskStore, queuePanel } = require('./task-ui');
+const { isContextOverflow, statusText } = require('./context-status');
+const { panelView, statusComponents, usageComponents, usageAllComponents, taskComponents, inputModal, createTaskStore, queuePanel } = require('./task-ui');
 
 const MAX_CHUNK = 1900;
 const DEFAULT_MODEL_PREF = '_default';
@@ -427,7 +428,10 @@ async function sendChunked(message, text, draft, allowedMentions, components = [
 }
 
 async function sendTurnError(message, name, error, draft) {
-  const detail = String(error.message || error).slice(0, 1800);
+  const raw = String(error.message || error).slice(0, 1800);
+  const detail = isContextOverflow(error)
+    ? `⚠️ Full context: this conversation is over the model's context window, so every new message will fail until you start a **New conversation** (/panel) or Resume another one.\n${raw}`
+    : raw;
   const text = typeof error.partialText === 'string' ? error.partialText.trim() : '';
   const partial = text === '[[SKIP]]' ? '' : text;
   if (partial) {
@@ -663,6 +667,29 @@ function startBot({
   const stopGen = {}; // channelId -> bumped by channel stop controls so queued turns are dropped
   const stopped = {}; // channelId -> stop bot-to-bot turns until a human mentions an agent
   const lastHumanMentionAt = {};
+  const contextFile = path.join(stateDir, `${botKey}.context.json`);
+  const contexts = loadJson(contextFile); // channelId -> { sessionId, modelId, used, limit, full, at }
+  function recordContext(channelId, record) {
+    if (!record.sessionId) return;
+    contexts[channelId] = { ...record, at: Date.now() };
+    saveJson(contextFile, contexts);
+  }
+  function readStatus(channelId) {
+    const agents = Object.entries(loadJson(registryFile)).filter(([, agent]) => isRunningAgent(agent));
+    if (!agents.some(([key]) => key === botKey)) agents.unshift([botKey, { name }]);
+    return statusText(agents.map(([key, agent]) => {
+      const own = key === botKey;
+      const agentSessions = own ? sessions : loadJson(path.join(stateDir, `${key}.sessions.json`));
+      const agentContexts = own ? contexts : loadJson(path.join(stateDir, `${key}.context.json`));
+      const active = own ? serializeActiveTasks() : agent.activeTasks;
+      return {
+        name: own ? name : agent.name || key,
+        sessionId: agentSessions[channelId],
+        entry: agentContexts[channelId],
+        running: Array.isArray(active) && active.some((task) => task?.channelId === channelId && task.status === 'running'),
+      };
+    }));
+  }
   const resetsFile = path.join(stateDir, `${botKey}.resets.json`);
   const resets = loadJson(resetsFile);
   function resetChannelConversation(channelId, marker) {
@@ -945,6 +972,7 @@ function startBot({
       // handoffs and multi-agent mentions. Optional replies show one only once they commit to replying.
       const showProgress = !optionalReply;
       let pendingCommentary;
+      let turnContext;
       const startProgress = (initialLabel) => {
         if (progress) return;
         task.committed = true;
@@ -1070,6 +1098,7 @@ function startBot({
               }
               progress?.update(label);
             }, rememberTurnSession, {
+              onContext: (usage) => { turnContext = usage; },
               onCommentary: (text) => {
                 pendingCommentary = text;
                 progress?.commentary(text);
@@ -1083,6 +1112,7 @@ function startBot({
         } catch (err) {
           if (ctrl.signal.aborted) return;
           rememberTurnSession(err.sessionId);
+          if (isContextOverflow(err)) recordContext(key, { ...turnContext, sessionId: sessions[key], modelId, full: true });
           throw err;
         }
         if (ctrl.signal.aborted) return;
@@ -1090,6 +1120,7 @@ function startBot({
         if ((stopGen[key] || 0) !== gen) return;
         const text = typeof result === 'string' ? result : result.text;
         rememberTurnSession(result?.sessionId);
+        if (turnContext) recordContext(key, { ...turnContext, sessionId: sessions[key], modelId });
         if (String(text || '').trim() === '[[SKIP]]' || (optionalReply && !String(text || '').trim())) {
           console.log(`[${name}] skipped optional reply in channel ${key}`);
           task.status = 'completed';
@@ -1598,6 +1629,13 @@ function startBot({
       await interaction.editReply(panel);
       return;
     }
+    if (commandName === 'status') {
+      if (interaction.isButton() && isEphemeralMessage(interaction)) await interaction.deferUpdate();
+      else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      await interaction.editReply({ content: readStatus(channelId), embeds: [], components: statusComponents(),
+        allowedMentions: { parse: [] } });
+      return;
+    }
     if (commandName === 'usage') {
       const ephemeral = isEphemeralMessage(interaction);
       if (interaction.isButton() && interaction.message) await interaction.deferUpdate();
@@ -1749,7 +1787,7 @@ function startBot({
         return deny(`Completion alerts are **${notifications[key] ? 'ON' : 'OFF'}** for your future tasks in this channel. Alerts mention you after tasks that run for at least one minute.`);
       }
       if (id === 'settings') return handleCommand(interaction, 'agent');
-      if (['model', 'usage', 'usage-all', 'usage-all-refresh', 'new', 'resume', 'rename', 'debate', 'stop', 'stop-all'].includes(id) && interaction.isButton()) {
+      if (['model', 'status', 'usage', 'usage-all', 'usage-all-refresh', 'new', 'resume', 'rename', 'debate', 'stop', 'stop-all'].includes(id) && interaction.isButton()) {
         return handleCommand(interaction, id);
       }
       return deny('This control is no longer available. Use /panel to open a new panel.');

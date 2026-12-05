@@ -215,6 +215,13 @@ module.exports = function gemini({ workdir, permission, getPermission = () => pe
           const toolName = step?.tool_name || step?.tool_info?.name;
           onProgress?.(step?.step_type === 'agent_response' || step?.state === 'DONE' ? 'Thinking'
             : toolName && /^[a-zA-Z0-9_.:-]{1,100}$/.test(toolName) ? `Running ${toolName}` : 'Working');
+          if (step?.usage) {
+            // Per-step usage: input_tokens excludes the cached prefix, so add it back for the window size.
+            const u = step.usage;
+            // agy reports no window size outside interactive /context, which shows 1.0M for Gemini models.
+            const limit = !modelId || /^gemini/.test(modelId) ? 1048576 : null;
+            hooks.onContext?.({ used: (u.input_tokens || 0) + (u.cache_read_tokens || 0) + (u.output_tokens || 0), limit });
+          }
           if (step?.text_delta) {
             partial += step.text_delta;
             segment += step.text_delta;

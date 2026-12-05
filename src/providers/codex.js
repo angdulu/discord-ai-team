@@ -282,6 +282,12 @@ module.exports = function codex({ workdir, permission, getPermission = () => per
           if (event.params.item.phase === 'commentary') hooks.onCommentary?.(event.params.item.text || '');
           if (event.params.item.phase === 'final_answer') finalText = event.params.item.text || finalText;
         }
+        if (event.method === 'thread/tokenUsage/updated') {
+          const usage = event.params.tokenUsage;
+          if (Number.isFinite(usage?.last?.totalTokens)) {
+            hooks.onContext?.({ used: usage.last.totalTokens, limit: usage.modelContextWindow || null });
+          }
+        }
         if (event.method === 'turn/completed') {
           completed = event.params;
           checkCompleted();
