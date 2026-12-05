@@ -14,6 +14,7 @@ if (loaded.error) {
 }
 
 const { startBot } = require('./runner');
+const { resolveWebUiConfig } = require('./web-ui');
 const { readSettings, idleTimeoutMs, maxWarmWorkers, permissionSetting, agentNameSetting } = require('./agent-settings');
 
 function csv(name) {
@@ -47,6 +48,11 @@ const provider = require(`./providers/${providerId}`)({
   getMaxWarmWorkers: () => maxWarmWorkers(readSettings(), key),
 });
 
+const webUi = resolveWebUiConfig(process.env, { botKey: key, providerId });
+if (webUi.enabled && webUi.tailscaleFallback) {
+  console.warn(`[${key}] WEB_UI_HOST=tailscale requested but no Tailscale IP was detected; binding to ${webUi.host}`);
+}
+
 startBot({
   key,
   token: required('DISCORD_BOT_TOKEN'),
@@ -69,4 +75,5 @@ startBot({
   allowedChannelIds: csv('ALLOWED_CHANNEL_IDS'),
   allowedUserIds: csv('ALLOWED_USER_IDS'),
   historyLimit: Number(process.env.HISTORY_LIMIT) || 20,
+  webUi,
 });

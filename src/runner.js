@@ -40,6 +40,7 @@ const { markdownChunks, codeCopyChunks, stripCodeCopyMarkers } = require('./mark
 const { isContextOverflow, statusText } = require('./context-status');
 const { sendChunked, sendTurnError, startTyping, createDraft, createProgress, attachDiscordTurnRenderer } = require('./discord-output');
 const { createTurnEvents, runTurnWithEvents } = require('./turn-events');
+const { createWebUiServer } = require('./web-ui');
 const { panelView, statusComponents, usageComponents, usageAllComponents, taskComponents, inputModal, createTaskStore, queuePanel } = require('./task-ui');
 
 const DEFAULT_MODEL_PREF = '_default';
@@ -444,11 +445,33 @@ function startBot({
   key: botKey, token, name, defaultName, runPrompt, closeSession, refreshIdle, refreshWorkers, refreshPermission,
   refreshCli, validateCli, cliAutoUpdate = false,
   providerId, workdir, permission, models, getModels, getUsage,
-  allowedChannelIds, allowedUserIds, historyLimit, stateDir = STATE_DIR, registryFile = REGISTRY_FILE,
+  allowedChannelIds, allowedUserIds, historyLimit, stateDir = STATE_DIR, registryFile = REGISTRY_FILE, webUi: webUiOptions = null,
 }) {
   const sessionsFile = path.join(stateDir, `${botKey}.sessions.json`);
   const sessions = loadJson(sessionsFile);
   const historyFile = path.join(stateDir, `${botKey}.history.json`);
+  let webUi = null;
+  let webUiReady = null;
+  if (webUiOptions && webUiOptions.enabled) {
+    webUi = createWebUiServer({
+      botKey,
+      botName: name,
+      providerId,
+      stateDir,
+      archiveDir: webUiOptions.archiveDir || '',
+      host: webUiOptions.host || '127.0.0.1',
+      port: webUiOptions.port ?? 3100,
+    });
+    webUiReady = webUi.start()
+      .then(() => {
+        console.log(`[${name}] Web UI listening on ${webUi.url} (read-only)`);
+        return webUi.url;
+      })
+      .catch((error) => {
+        console.warn(`[${name}] Web UI failed to start:`, error.message);
+        return null;
+      });
+  }
   const prefsFile = path.join(stateDir, `${botKey}.prefs.json`);
   const prefs = loadJson(prefsFile); // channelId -> { model, effort }; legacy _default is ignored
   let modelRefresh;
@@ -815,6 +838,8 @@ function startBot({
       const showProgress = !optionalReply;
       let pendingCommentary;
       let turnContext;
+      let currentRequest = prompt;
+      let finalized = false;
       const startProgress = (initialLabel) => {
         if (progress) return;
         task.committed = true;
@@ -831,6 +856,69 @@ function startBot({
         if (!isDebate) draft = createDraft(message.channel, undefined, ctrl.signal);
         if (pendingCommentary) progress.commentary(pendingCommentary);
       };
+      const rememberTurnSession = (sessionId) => {
+        if (!sessionId || (stopGen[key] || 0) !== gen) return;
+        rememberChannel(key, message.guild?.id);
+        if (sessionId !== sessions[key]) {
+          sessions[key] = sessionId;
+          saveJson(sessionsFile, sessions);
+        }
+        rememberSession(historyFile, {
+          id: sessionId,
+          ownerId: message.author.bot ? (allowedUserIds.length === 1 ? allowedUserIds[0] : null) : message.author.id,
+          channelId: key,
+          channelName: message.channel.name || 'DM',
+          title: currentRequest,
+        });
+      };
+      const startOptionalProgress = (initialLabel, text) => {
+        if (!optionalReply || progress || typingClosed || ctrl.signal.aborted || (stopGen[key] || 0) !== gen) return;
+        if (text !== undefined) {
+          const candidate = String(text || '').trim();
+          // Buffer partial [[SKIP]] tokens until they can be distinguished from a reply.
+          if (!candidate || '[[SKIP]]'.startsWith(candidate)) return;
+        }
+        if (stopped[key] || !autoParticipationSetting(readSettings(), message.guild.id, key)) return;
+        finishTyping = startTyping(message.channel);
+        startProgress(initialLabel);
+      };
+      // Runner bookkeeping listeners first, then the Discord renderer: same call
+      // order as the former inline provider callbacks, so Discord output is unchanged.
+      const events = createTurnEvents();
+      const hideSkipText = (text) => optionalReply && '[[SKIP]]'.startsWith(String(text || '').trim());
+      events.on('text', ({ text }) => {
+        if (hideSkipText(text)) return;
+        startOptionalProgress('Writing', text);
+      });
+      events.on('tool_status', ({ label }) => {
+        if (/^(Running\b|Exploring files|Editing files|Searching the web|Using tools)/.test(label || '')) startOptionalProgress(label);
+        if (label && label !== task.label) {
+          task.label = label;
+          if (task.committed) syncActiveTasks();
+        }
+      });
+      events.on('session', ({ sessionId }) => rememberTurnSession(sessionId));
+      events.on('context', ({ usage }) => { turnContext = usage; });
+      events.on('thought', ({ text }) => { pendingCommentary = text; });
+      events.on('control', ({ control }) => {
+        task.control = control;
+        task.controlVersion = (task.controlVersion || 0) + 1;
+      });
+      attachDiscordTurnRenderer(events, {
+        message,
+        name,
+        getDraft: () => draft,
+        getProgress: () => progress,
+        hideText: hideSkipText,
+      });
+      webUi?.attachTurn(events, {
+        channelId: key,
+        channelName: isDM ? 'DM' : (message.channel?.name || key),
+        botKey,
+        name,
+        getRequest: () => currentRequest,
+        hideText: hideSkipText,
+      });
       try {
         const images = imageAttachments({ attachments: new Map(attachments.map((item, i) => [i, item])) });
         const documents = documentAttachments({ attachments: new Map(attachments.map((item, i) => [i, item])) });
@@ -877,6 +965,7 @@ function startBot({
           : transcript ? transcript
           : savedImages.paths.length ? 'Please inspect and describe the attached image(s).'
             : documents.length ? 'Please read and respond to the attached document(s).' : 'Please respond to the forwarded message.';
+        currentRequest = requestText;
         const imageContext = savedImages.paths.length
           ? `Discord image attachments (temporary local files):\n${savedImages.paths.map((file, i) => `${i + 1}. ${file}`).join('\n')}\n` +
             'Inspect each image before answering. Do not infer its contents from the filename or reveal these temporary paths.'
@@ -908,66 +997,18 @@ function startBot({
           requestText +
             (prompt.includes('Forwarded message:') ? `\n\n${prompt.slice(prompt.indexOf('Forwarded message:'))}` : ''),
         ].filter(Boolean).join('\n\n---\n');
-        const rememberTurnSession = (sessionId) => {
-          if (!sessionId || (stopGen[key] || 0) !== gen) return;
-          rememberChannel(key, message.guild?.id);
-          if (sessionId !== sessions[key]) {
-            sessions[key] = sessionId;
-            saveJson(sessionsFile, sessions);
-          }
-          rememberSession(historyFile, {
-            id: sessionId,
-            ownerId: message.author.bot ? (allowedUserIds.length === 1 ? allowedUserIds[0] : null) : message.author.id,
-            channelId: key,
-            channelName: message.channel.name || 'DM',
-            title: requestText,
-          });
-        };
         if (task.label !== 'Thinking') {
           task.label = 'Thinking';
           if (task.committed) syncActiveTasks();
         }
         if (progress) progress.update('Thinking');
         else if (showProgress) startProgress();
-        const startOptionalProgress = (initialLabel, text) => {
-          if (!optionalReply || progress || typingClosed || ctrl.signal.aborted || (stopGen[key] || 0) !== gen) return;
-          if (text !== undefined) {
-            const candidate = String(text || '').trim();
-            // Buffer partial [[SKIP]] tokens until they can be distinguished from a reply.
-            if (!candidate || '[[SKIP]]'.startsWith(candidate)) return;
-          }
-          if (stopped[key] || !autoParticipationSetting(readSettings(), message.guild.id, key)) return;
-          finishTyping = startTyping(message.channel);
-          startProgress(initialLabel);
-        };
         let result;
         const runStartedAt = Date.now();
         try {
-          // Runner bookkeeping listeners first, then the Discord renderer: same call
-          // order as the former inline provider callbacks, so Discord output is unchanged.
-          const events = createTurnEvents();
-          const hideSkipText = (text) => optionalReply && '[[SKIP]]'.startsWith(String(text || '').trim());
-          events.on('text', ({ text }) => {
-            if (hideSkipText(text)) return;
-            startOptionalProgress('Writing', text);
-          });
-          events.on('tool_status', ({ label }) => {
-            if (/^(Running\b|Exploring files|Editing files|Searching the web|Using tools)/.test(label || '')) startOptionalProgress(label);
-            if (label && label !== task.label) {
-              task.label = label;
-              if (task.committed) syncActiveTasks();
-            }
-          });
-          events.on('session', ({ sessionId }) => rememberTurnSession(sessionId));
-          events.on('context', ({ usage }) => { turnContext = usage; });
-          events.on('thought', ({ text }) => { pendingCommentary = text; });
-          events.on('control', ({ control }) => {
-            task.control = control;
-            task.controlVersion = (task.controlVersion || 0) + 1;
-          });
-          attachDiscordTurnRenderer(events, { getDraft: () => draft, getProgress: () => progress, hideText: hideSkipText });
           result = await runTurnWithEvents(runPrompt,
-            { prompt: fullPrompt, sessionId: sessions[key], modelId, signal: ctrl.signal, images: savedImages.paths }, events);
+            { prompt: fullPrompt, sessionId: sessions[key], modelId, signal: ctrl.signal, images: savedImages.paths },
+            events, { emitTerminal: false });
         } catch (err) {
           if (ctrl.signal.aborted) return;
           rememberTurnSession(err.sessionId);
@@ -1066,12 +1107,13 @@ function startBot({
               reply = [cleanedText, openedLines.join('\n')].filter(Boolean).join('\n\n');
             }
           }
-          if (progress) await progress.cancel();
-          if (draft && !isDebate) await draft.finish(message, reply);
-          else {
-            await sendChunked(message, reply, undefined,
-              isDebate ? { users: debatePeers.map((peer) => peer.id) } : undefined);
-          }
+          finalized = true;
+          await events.emitAsync('done', {
+            result,
+            text: reply,
+            allowedMentions: isDebate ? { users: debatePeers.map((peer) => peer.id) } : undefined,
+            useDraft: Boolean(draft && !isDebate),
+          });
           archiveTurn({ bot: botKey, name, channelId: key, channel: isDM ? 'DM' : message.channel.name,
             author: message.author.username, authorIsBot: message.author.bot, request: requestText, reply });
           for (const synth of spawnedSelfTurns) {
@@ -1140,9 +1182,13 @@ function startBot({
         task.status = 'failed';
         console.error(`[${name}] turn failed:`, err);
         stopTyping();
-        if (progress) await progress.cancel();
-        await sendTurnError(message, name, err, draft);
+        finalized = true;
+        await events.emitAsync('error', { error: err, name });
       } finally {
+        if (!finalized) {
+          finalized = true;
+          events.emit('done', { text: '', skipped: !ctrl.signal.aborted, aborted: ctrl.signal.aborted });
+        }
         if (ctrl.signal.aborted) task.status = 'stopped';
         if (running[key] === ctrl) delete running[key];
         task.control = null;
@@ -1959,6 +2005,8 @@ function startBot({
     }
   });
 
+  client.webUi = webUi;
+  client.webUiReady = webUiReady;
   client.login(token);
   return client;
 }
