@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { invoke, annotateQuota, choose, deliverAny, pruneDms } = require('./nexus-weekly.cjs');
 const todoTools = require('./nexus-todo.cjs');
+const { exportHermesTurns } = require('../src/hermes-export');
 
 const DAY_MS = 24 * 3600 * 1000;
 const MAX_WINDOW_MS = 3 * DAY_MS;
@@ -198,6 +199,11 @@ async function main() {
   const root = path.resolve(config.root);
   const stateDir = config.nightlyStateDir || path.join(path.dirname(config.stateDir), 'nexus-nightly');
   fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  if (!process.argv.includes('--dry-run')) {
+    // Hermes chats live in ~/.hermes/state.db; copy answered turns into the archive first.
+    try { await exportHermesTurns({ dbPath: config.hermesDb, archiveDir: config.archiveDir, cursorFile: path.join(stateDir, 'hermes-export.json') }); }
+    catch (error) { console.error('[hermes-export] ' + error.message); }
+  }
   const now = new Date();
   const day = dayKey(now);
   const marker = 'nightly:' + day;
