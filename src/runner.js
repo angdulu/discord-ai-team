@@ -620,7 +620,7 @@ function startBot({
   key: botKey, token, name, defaultName, runPrompt, closeSession, refreshIdle, refreshWorkers, refreshPermission,
   refreshCli, validateCli, cliAutoUpdate = false,
   providerId, workdir, permission, models, getModels, getUsage,
-  allowedChannelIds, allowedUserIds, historyLimit, stateDir = STATE_DIR,
+  allowedChannelIds, allowedUserIds, historyLimit, stateDir = STATE_DIR, registryFile = REGISTRY_FILE,
 }) {
   const sessionsFile = path.join(stateDir, `${botKey}.sessions.json`);
   const sessions = loadJson(sessionsFile);
@@ -675,6 +675,7 @@ function startBot({
     stopGen[channelId] = (stopGen[channelId] || 0) + 1;
     tasks.cancelQueued(channelId);
     running[channelId]?.abort();
+    syncActiveTasks();
     delete stopped[channelId];
     lastHumanMentionAt[channelId] = marker.at;
     delete sessions[channelId];
@@ -692,6 +693,7 @@ function startBot({
     stopped[channelId] = true;
     tasks.cancelQueued(channelId);
     if (running[channelId]) running[channelId].abort();
+    syncActiveTasks();
   }
   function interruptAllTurns() {
     for (const channelId of new Set([...Object.keys(queues), ...Object.keys(running)])) {
@@ -699,6 +701,7 @@ function startBot({
       tasks.cancelQueued(channelId);
       running[channelId]?.abort();
     }
+    syncActiveTasks();
   }
   const teamStops = watchStops(stopChannel, { onNewConversation: resetChannelConversation });
   const userAllowed = (userId) => !allowedUserIds.length || allowedUserIds.includes(userId);
@@ -780,10 +783,42 @@ function startBot({
 
   let registration;
   const registrationError = (error) => console.error(`[${name}] Could not refresh agent registry:`, error);
+  function serializeActiveTasks() {
+    return tasks.all()
+      .filter((task) => !task.optionalReply || task.committed)
+      .map((task) => ({
+        channelId: task.channelId,
+        guildId: task.guildId || null,
+        channelName: task.channelName || (task.guildId ? null : 'DM'),
+        status: task.status,
+        label: task.label || (task.status === 'running' ? 'Thinking' : 'Queued'),
+        startedAt: task.startedAt || null,
+        queuedAt: task.queuedAt || null,
+      }));
+  }
+  function syncActiveTasks() {
+    registration?.refresh().catch(registrationError);
+  }
+  function readActiveWorkers() {
+    const entries = [];
+    const addFrom = (agentName, list) => {
+      if (!Array.isArray(list)) return;
+      for (const item of list) {
+        if (!item || !['running', 'queued'].includes(item.status)) continue;
+        entries.push({ ...item, botName: agentName });
+      }
+    };
+    addFrom(name, serializeActiveTasks());
+    for (const [key, agent] of Object.entries(loadJson(registryFile))) {
+      if (key === botKey || !isRunningAgent(agent)) continue;
+      addFrom(agent.name || key, agent.activeTasks);
+    }
+    return entries;
+  }
   client.once('clientReady', async () => {
     teamStops.refresh();
-    registration = createAgentRegistration({ key: botKey,
-      getAgent: () => ({ name, id: client.user.id, providerId, allowedChannelIds, pid: process.pid }),
+    registration = createAgentRegistration({ key: botKey, file: registryFile,
+      getAgent: () => ({ name, id: client.user.id, providerId, allowedChannelIds, pid: process.pid, activeTasks: serializeActiveTasks() }),
       onError: registrationError });
     await registration.refresh().catch(registrationError);
     console.log(`[${name}] logged in as ${client.user.tag}`);
@@ -869,6 +904,12 @@ function startBot({
     const wasBusy = tasks.list(key).length > 0;
     const task = tasks.add(key, message.author.id, prompt, notifications[`${key}:${message.author.id}`] === true);
     task.fromBot = message.author.bot;
+    task.optionalReply = optionalReply;
+    task.committed = !optionalReply;
+    task.guildId = message.guild?.id || null;
+    task.channelName = message.channel?.name || (isDM ? 'DM' : null);
+    task.label = 'Queued';
+    if (task.committed) syncActiveTasks();
     for (const active of tasks.list(key)) active.progress?.refresh();
     const releaseCli = maintenance.reserve();
     const turn = (queues[key] || Promise.resolve()).catch(() => {}).then(async () => {
@@ -888,6 +929,8 @@ function startBot({
       }
       task.status = 'running';
       task.startedAt = Date.now();
+      task.label = 'Preparing';
+      if (task.committed) syncActiveTasks();
       const ctrl = new AbortController();
       task.controller = ctrl;
       running[key] = ctrl;
@@ -904,6 +947,9 @@ function startBot({
       let pendingCommentary;
       const startProgress = (initialLabel) => {
         if (progress) return;
+        task.committed = true;
+        task.label = initialLabel || 'Thinking';
+        syncActiveTasks();
         progress = createProgress(message.channel, {
           initialLabel,
           getComponents: () => taskComponents(task, Boolean(task.control?.steer)),
@@ -921,7 +967,11 @@ function startBot({
         savedImages = await saveImageAttachments(images);
         const docsContext = await documentContext(documents);
         const audio = audioAttachments({ attachments: new Map(attachments.map((item, i) => [i, item])) });
-        if (audio.length && showProgress) startProgress('Transcribing audio');
+        if (audio.length) {
+          task.label = 'Transcribing audio';
+          if (showProgress) startProgress('Transcribing audio');
+          else if (task.committed) syncActiveTasks();
+        }
         const transcript = audio.length ? await transcribeAudio(audio, { signal: ctrl.signal }) : '';
         if (ctrl.signal.aborted) return;
         // An embed counts as a control message, so peers never treat the transcript as a debate turn.
@@ -937,6 +987,10 @@ function startBot({
         ]);
         const modelId = models ? resolvePref(models, modelPrefForChannel(prefs, key)).modelId : undefined;
         const waitFor = isDM ? [] : earlierMentionedBots(message, client.user.id);
+        if (waitFor.length) {
+          task.label = 'Waiting for peer';
+          if (task.committed) syncActiveTasks();
+        }
         const handoff = waitFor.length ? await waitForReplies(message, waitFor, () => (stopGen[key] || 0) !== gen) : '';
         if ((stopGen[key] || 0) !== gen) return;
         const typedText = message.content.replace(/<@!?\d+>/g, '').trim();
@@ -981,6 +1035,10 @@ function startBot({
             title: requestText,
           });
         };
+        if (task.label !== 'Thinking') {
+          task.label = 'Thinking';
+          if (task.committed) syncActiveTasks();
+        }
         if (progress) progress.update('Thinking');
         else if (showProgress) startProgress();
         const startOptionalProgress = (initialLabel, text) => {
@@ -1006,6 +1064,10 @@ function startBot({
             },
             (label) => {
               if (/^(Running\b|Exploring files|Editing files|Searching the web|Using tools)/.test(label || '')) startOptionalProgress(label);
+              if (label && label !== task.label) {
+                task.label = label;
+                if (task.committed) syncActiveTasks();
+              }
               progress?.update(label);
             }, rememberTurnSession, {
               onCommentary: (text) => {
@@ -1091,6 +1153,7 @@ function startBot({
     }).finally(() => {
       releaseCli();
       tasks.finish(task);
+      syncActiveTasks();
       for (const active of tasks.list(key)) active.progress?.refresh();
       if (task.receipt) void task.receipt.then((receipt) => receipt.edit({
         content: `[${name}] ${task.status === 'completed' ? 'Queued request completed.' :
@@ -1482,7 +1545,7 @@ function startBot({
     const channelId = interaction.channelId;
     if (commandName === 'panel') {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      await interaction.editReply(panelView(name, { ephemeral: true }));
+      await interaction.editReply(panelView(name, { ephemeral: true, activeWorkers: readActiveWorkers() }));
       return;
     }
     if (commandName === 'agent') {
@@ -1662,7 +1725,7 @@ function startBot({
           };
         });
       }
-      if (id === 'refresh-panel') return interaction.update({ ...panelView(name, { ephemeral: isEphemeralMessage(interaction) }), embeds: [] });
+      if (id === 'refresh-panel') return interaction.update({ ...panelView(name, { ephemeral: isEphemeralMessage(interaction), activeWorkers: readActiveWorkers() }), embeds: [] });
       if (id === 'queue') {
         const panel = queuePanel(tasks, interaction.channelId, interaction.user.id, name);
         if (interaction.message?.flags?.has(MessageFlags.Ephemeral)) return interaction.update(panel);
@@ -1674,6 +1737,7 @@ function startBot({
           return deny('That request is no longer queued, or belongs to another user.');
         }
         task.status = 'cancelled';
+        syncActiveTasks();
         void task.receipt?.then((receipt) => receipt?.edit({ content: `[${name}] Queued request cancelled.`, components: [], allowedMentions: { parse: [] } })).catch(() => {});
         for (const active of tasks.list(interaction.channelId)) active.progress?.refresh();
         return interaction.update(queuePanel(tasks, interaction.channelId, interaction.user.id, name));
@@ -1696,6 +1760,7 @@ function startBot({
     if (action === 'cancel' && interaction.isButton()) {
       if (task.status !== 'queued') return deny('This request has already started. Use Stop on its progress card.');
       task.status = 'cancelled';
+      syncActiveTasks();
       for (const active of tasks.list(interaction.channelId)) active.progress?.refresh();
       return interaction.update({ content: `[${name}] Queued request cancelled.`, components: [], allowedMentions: { parse: [] } });
     }
@@ -1703,6 +1768,7 @@ function startBot({
     if (action === 'stop' && interaction.isButton()) {
       task.status = 'stopped';
       task.controller.abort();
+      syncActiveTasks();
       return deny('Task stopped. Queued requests remain in the queue.');
     }
     if (action === 'steer' && interaction.isButton()) {
@@ -1787,7 +1853,7 @@ function startBot({
       }
       if (!userAllowed(interaction.user.id) ||
           (interaction.guild && allowedChannelIds.length && !allowedChannelIds.includes(interaction.channelId))) return;
-      await interaction.reply({ ...panelView(name, { ephemeral: true }), flags: MessageFlags.Ephemeral });
+      await interaction.reply({ ...panelView(name, { ephemeral: true, activeWorkers: readActiveWorkers() }), flags: MessageFlags.Ephemeral });
       return;
     }
 

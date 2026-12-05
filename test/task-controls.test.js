@@ -30,7 +30,7 @@ function fakeChannel(id = 'channel') {
 
 async function setup(t, runPrompt, { mockHistory = false, allowedChannelIds = [],
   botKey = 'test', providerId = 'codex', refreshWorkers, teamDirectory, initialSessions,
-  settings, settingsWrite,
+  settings, settingsWrite, registryFile,
   models = [{ key: 'test', label: 'Test', id: () => 'test' }],
   getUsage = async () => ({ plan: 'Test', sections: [] }) } = {}) {
   const discord = require('discord.js');
@@ -73,6 +73,7 @@ async function setup(t, runPrompt, { mockHistory = false, allowedChannelIds = []
   const client = require(file).startBot({ key: botKey, token: 'unused', name: 'Test Bot', defaultName: 'Test Bot',
     runPrompt, refreshWorkers, providerId, workdir: stateDir, permission: 'read-only',
     allowedChannelIds, allowedUserIds: ['user', 'other'], historyLimit: 0, stateDir,
+    ...(registryFile ? { registryFile } : {}),
     models, getUsage,
   });
   const target = fakeChannel();
@@ -862,7 +863,7 @@ test('panel opens ephemerally with Post and posts a persistent channel panel wit
   assert.equal(opened.deferOptions.flags, MessageFlags.Ephemeral);
   assert.match(opened.response.content, /Use \*\*Post\*\*/);
   assert.deepEqual(controls(opened.response).map((item) => item.label),
-    ['Agent settings', 'Model', 'Usage', 'Post', 'New conversation', 'Resume', 'Rename']);
+    ['Agent settings', 'Model', 'Usage', 'Post', 'New conversation', 'Resume', 'Rename', 'Refresh']);
   const legacyMenu = await ui.click('', { kind: 'context', commandName: 'Panel' });
   assert.equal(legacyMenu.deferOptions.flags, MessageFlags.Ephemeral);
 
@@ -872,7 +873,7 @@ test('panel opens ephemerally with Post and posts a persistent channel panel wit
   const publicPanel = ui.target.sent[0];
   assert.match(publicPanel.content, /Pin this message/);
   assert.deepEqual(controls(publicPanel).map((item) => item.label),
-    ['Agent settings', 'Model', 'Usage', 'New conversation', 'Resume', 'Rename']);
+    ['Agent settings', 'Model', 'Usage', 'New conversation', 'Resume', 'Rename', 'Refresh']);
   for (const label of ['Queue', 'Stop', 'Stop all', 'Post panel to channel', 'Refresh panel', 'Completion alerts', 'Debate settings', 'All usage', 'Dismiss']) {
     assert.ok(!controls(publicPanel).some((item) => item.label === label));
   }
@@ -975,4 +976,64 @@ test('audio attachment shows Transcribing audio progress card with Stop and canc
   assert.equal(aborted, true);
   assert.equal(runCalled, false);
   assert.ok(!ui.target.sent.some((m) => m.content.includes('Error:')));
+});
+
+test('panel shows active workers across live bots, omits them on Post, and refreshes live state', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-active-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const registryFile = path.join(tmpDir, 'agents.json');
+  fs.writeFileSync(registryFile, JSON.stringify({
+    claude: {
+      name: 'Claudebot', id: 'claude-id', providerId: 'claude', pid: process.pid,
+      activeTasks: [{ channelId: '9876543210', guildId: 'g1', channelName: 'schedule', status: 'running', label: 'Thinking', startedAt: Date.now() - 25_000 }],
+    },
+    stale: {
+      name: 'Deadbot', id: 'dead-id', providerId: 'codex', pid: 999999999,
+      activeTasks: [{ channelId: '5555555555', guildId: 'g1', channelName: 'old', status: 'running', label: 'Thinking', startedAt: Date.now() - 90_000 }],
+    },
+  }));
+
+  let finishFirst;
+  let callCount = 0;
+  const ui = await setup(t, async (_prompt, _session, _model, _signal, _images, _onChunk, onStatus) => {
+    callCount++;
+    if (callCount === 1) {
+      onStatus('Running tools');
+      await new Promise((resolve) => { finishFirst = resolve; });
+    }
+    return { text: 'Done.' };
+  }, { registryFile });
+
+  const guildChannel = Object.assign(fakeChannel('1234567890'), {
+    name: 'coding',
+    guild: { id: 'g1', roles: { everyone: 'everyone' }, members: { fetch: async () => null } },
+    permissionsFor: () => ({ has: () => true }),
+    messages: { fetch: async () => new Map() },
+  });
+  await ui.send('first task', guildChannel, { mentioned: true });
+  await until(() => Boolean(finishFirst));
+  await ui.send('second task', guildChannel, { mentioned: true });
+
+  const opened = await ui.click('', { kind: 'command', commandName: 'panel' });
+  assert.match(opened.response.content, /\*\*Active workers\*\*/);
+  assert.match(opened.response.content, /🟢 \*\*Test Bot\*\* · <#1234567890> — Running tools · \d+s \(\+1 queued\)/);
+  assert.match(opened.response.content, /🟢 \*\*Claudebot\*\* · <#9876543210> — Thinking · /);
+  assert.ok(!opened.response.content.includes('Deadbot'));
+
+  const posted = await ui.click('control:post-panel', { message: { flags: { has: () => true } } });
+  assert.equal(posted.response.content, 'Posted to this channel.');
+  const publicPanel = ui.target.sent[0];
+  assert.ok(!publicPanel.content.includes('**Active workers**'));
+
+  const refreshedPublic = await ui.click('control:refresh-panel', { message: { flags: { has: () => false } } });
+  assert.match(refreshedPublic.response.content, /🟢 \*\*Test Bot\*\* · <#1234567890> — Running tools/);
+
+  finishFirst();
+  await until(() => callCount === 2);
+  await until(() => guildChannel.sent.filter((m) => m.content === 'Done.').length >= 2);
+  fs.writeFileSync(registryFile, JSON.stringify({
+    claude: { name: 'Claudebot', id: 'claude-id', providerId: 'claude', pid: process.pid, activeTasks: [] },
+  }));
+  const idlePanel = await ui.click('control:refresh-panel', { message: { flags: { has: () => true } } });
+  assert.match(idlePanel.response.content, /\*\*Active workers\*\*\nAll agents idle\./);
 });
