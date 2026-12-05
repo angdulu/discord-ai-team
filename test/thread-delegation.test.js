@@ -313,3 +313,20 @@ test("end-to-end self-delegation opens thread, runs task, and injects callback i
   assert.ok(parentChannel.sent.some((m) => String(m.content || "").includes("🧵 Opened thread <#000000000000000002>")));
   assert.ok(parentChannel.sent.some((m) => String(m.content || "").includes("🧵 Thread <#000000000000000002> (Audit parser) finished.")));
 });
+
+test("parseThreadDelegations preserves briefs containing inline backticks", () => {
+  const input = [
+    "[[THREAD: Split runner events | Claudebot]]",
+    "Goal: Refactor `src/runner.js` in the project checkout.",
+    "Context: Separate the `thought`, `tool_status`, and `text` events.",
+    "[[/THREAD]]",
+    "",
+    "I delegated the work to the thread above.",
+  ].join("\n");
+  const { cleanedText, delegations } = parseThreadDelegations(input);
+  assert.equal(delegations.length, 1);
+  assert.equal(delegations[0].title, "Split runner events");
+  assert.equal(delegations[0].target, "Claudebot");
+  assert.match(delegations[0].brief, /src\/runner\.js/);
+  assert.equal(cleanedText, "I delegated the work to the thread above.");
+});

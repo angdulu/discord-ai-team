@@ -6,7 +6,7 @@ const MAX_THREAD_NAME = 100;
 const MAX_CALLBACK_SUMMARY = 1400;
 
 function splitCodeAndText(text) {
-  return String(text || "").split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g);
+  return String(text || "").split(/(```[\s\S]*?(?:```|$))/g);
 }
 
 function parseHeader(rawHeader) {
