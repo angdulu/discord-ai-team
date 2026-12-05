@@ -29,6 +29,11 @@ const {
 } = require('./agent-settings');
 const { agentSettingsView, debateSettingsView } = require('./agent-ui');
 const { debatePeerInstructions, resolveDebateHandoff } = require('./peer-mentions');
+const {
+  parseThreadDelegations, resolveDelegationTarget, threadDelegationInstructions,
+  formatThreadCallback, truncateSummary, recordDelegation, getDelegation,
+  completeDelegation, consumeCallbackDelegation, deleteDelegation,
+} = require('./thread-delegation');
 const { createCliMaintenance } = require('./cli-maintenance');
 const { REGISTRY_FILE, createAgentRegistration } = require('./agent-registry');
 const { markdownChunks, codeCopyChunks, stripCodeCopyMarkers } = require('./markdown-chunks');
@@ -113,11 +118,25 @@ async function botTurnsSinceHuman(message, { latest = false, since = 0 } = {}) {
 
 function canDebate(channel, member) {
   const permissions = channel.permissionsFor(member);
-  return permissions && permissions.has([
+  const sendPerm = channel.isThread?.()
+    ? PermissionFlagsBits.SendMessagesInThreads
+    : PermissionFlagsBits.SendMessages;
+  return Boolean(permissions && permissions.has([
+    PermissionFlagsBits.ViewChannel,
+    sendPerm,
+    PermissionFlagsBits.ReadMessageHistory,
+  ]));
+}
+
+function canDelegateThread(channel, member) {
+  if (!channel?.guild || channel.isThread?.() || typeof channel.threads?.create !== 'function') return false;
+  const permissions = channel.permissionsFor(member);
+  return Boolean(permissions && permissions.has([
     PermissionFlagsBits.ViewChannel,
     PermissionFlagsBits.SendMessages,
-    PermissionFlagsBits.ReadMessageHistory,
-  ]);
+    PermissionFlagsBits.CreatePublicThreads,
+    PermissionFlagsBits.SendMessagesInThreads,
+  ]));
 }
 
 function isPrivateChannel(channel) {
@@ -153,7 +172,8 @@ async function manualDebatePeers(channel, selfId, botKey) {
   if (!self || !canDebate(channel, self)) return [];
   const candidates = Object.entries(loadJson(REGISTRY_FILE))
     .filter(([key, agent]) => key !== botKey && isRunningAgent(agent) &&
-      (!agent.allowedChannelIds?.length || agent.allowedChannelIds.includes(channel.id)))
+      (!agent.allowedChannelIds?.length || agent.allowedChannelIds.includes(channel.id) ||
+      (channel.isThread?.() && agent.allowedChannelIds.includes(channel.parentId))))
     .map(([, agent]) => agent);
   const peers = await Promise.all(candidates.map(async (agent) => {
     const member = await channel.guild.members.fetch(agent.id).catch(() => null);
@@ -691,6 +711,7 @@ function startBot({
     }));
   }
   const resetsFile = path.join(stateDir, `${botKey}.resets.json`);
+  const delegationsFile = path.join(stateDir, 'delegations.json');
   const resets = loadJson(resetsFile);
   function resetChannelConversation(channelId, marker) {
     if (resets[channelId]?.id === marker.id) return;
@@ -798,6 +819,7 @@ function startBot({
     delete queues[id];
     delete stopped[id];
     delete lastHumanMentionAt[id];
+    deleteDelegation(delegationsFile, id);
     if (channel.guild && readSettings().guilds?.[channel.guild.id]?.channels?.[id]) {
       return updateSettings((settings) => {
         delete settings.guilds?.[channel.guild.id]?.channels?.[id];
@@ -861,7 +883,9 @@ function startBot({
     const receivedAt = Date.now();
     teamStops.refresh();
     const isDM = !message.guild;
-    if (!isDM && allowedChannelIds.length && !allowedChannelIds.includes(message.channelId)) return;
+    const isThread = Boolean(message.channel.isThread?.());
+    if (!isDM && allowedChannelIds.length && !allowedChannelIds.includes(message.channelId) &&
+        !(isThread && allowedChannelIds.includes(message.channel.parentId))) return;
     if (!message.author.bot && !userAllowed(message.author.id)) return;
     const key = message.channelId;
     const receivedGen = stopGen[key] || 0;
@@ -871,6 +895,14 @@ function startBot({
       ? { active: false, peers: [], maxTurns: DEFAULT_DEBATE_TURNS } : await debateForChannel(message.channel, key, settings);
     const mentioned = message.mentions.has(client.user);
     const mentionsOtherBot = [...message.mentions.users.values()].some((user) => user.bot && user.id !== client.user.id);
+    const activeDelegation = isThread ? getDelegation(delegationsFile, key) : null;
+    const delegationSince = Math.max(resets[key]?.at || 0, activeDelegation?.createdAt || 0);
+    const callbackDelegation = (!isDM && !isThread && message.author.bot && !message.delegatedTurn && mentioned)
+      ? consumeCallbackDelegation(delegationsFile, key, client.user.id, message.content)
+      : null;
+    const isDelegationHandoff = Boolean(activeDelegation && activeDelegation.status === 'open' &&
+      message.author.bot && message.author.id === activeDelegation.parentBotId && mentioned);
+    const isDelegatedCallback = Boolean(callbackDelegation || message.delegatedCallback);
     const privateChannel = !isDM && isPrivateChannel(message.channel);
     let peerCount = debatePeers.length;
     if (privateChannel && !mentioned && !mentionsOtherBot && !message.author.bot &&
@@ -888,15 +920,25 @@ function startBot({
       delete stopped[key];
     }
 
-    if (message.author.bot) {
-      // Only registered peers in an enabled debate channel can trigger another agent.
+    if (message.author.bot && !message.delegatedTurn) {
       if (stopped[key]) return;
-      if (!isDebate || !debatePeers.some((agent) => agent.id === message.author.id)) return;
-      if (!mentioned && !optionalReply) return;
-      const { turns, noticed } = await botTurnsSinceHuman(message, { since: resets[key]?.at });
-      if (turns >= maxTurns) {
-        if (!noticed && !optionalReply) await message.channel.send(`[${name}] ${LIMIT_NOTICE} (${maxTurns}) reached. Mention one of us to continue.`);
-        return;
+      if (isDelegatedCallback) {
+        // Delegated thread completion callback to parent session: exempt from debate gate & limit.
+      } else if (isDelegationHandoff) {
+        const { turns, noticed } = await botTurnsSinceHuman(message, { since: delegationSince });
+        if (turns >= maxTurns) {
+          if (!noticed) await message.channel.send(`[${name}] ${LIMIT_NOTICE} (${maxTurns}) reached. Mention one of us to continue.`);
+          return;
+        }
+      } else {
+        // Only registered peers in an enabled debate channel can trigger another agent.
+        if (!isDebate || !debatePeers.some((agent) => agent.id === message.author.id)) return;
+        if (!mentioned && !optionalReply) return;
+        const { turns, noticed } = await botTurnsSinceHuman(message, { since: delegationSince });
+        if (turns >= maxTurns) {
+          if (!noticed && !optionalReply) await message.channel.send(`[${name}] ${LIMIT_NOTICE} (${maxTurns}) reached. Mention one of us to continue.`);
+          return;
+        }
       }
     }
 
@@ -946,10 +988,10 @@ function startBot({
       if (optionalReply && (stopped[key] || !autoParticipationSetting(readSettings(), message.guild.id, key))) return;
       // this reply is the last debate turn: a human's first reply when the limit is 1, else turn turns+1 of maxTurns
       let finalTurn = maxTurns <= 1;
-      if (message.author.bot) {
+      if (message.author.bot && !message.delegatedTurn && !isDelegatedCallback) {
         // a bot-triggered turn may have waited in the queue while the debate hit its limit
-        if (!debateSetting(readSettings(), message.guild.id, key).enabled) return;
-        const { turns, noticed } = await botTurnsSinceHuman(message, { latest: true, since: resets[key]?.at });
+        if (!isDelegationHandoff && !debateSetting(readSettings(), message.guild.id, key).enabled) return;
+        const { turns, noticed } = await botTurnsSinceHuman(message, { latest: true, since: delegationSince });
         const turnLimit = debateSetting(readSettings(), message.guild.id, key).maxTurns;
         if (noticed || turns >= turnLimit) return;
         finalTurn = turns >= turnLimit - 1;
@@ -1032,11 +1074,21 @@ function startBot({
             'Inspect each image before answering. Do not infer its contents from the filename or reveal these temporary paths.'
           : '';
         const configuredPrompt = isDM ? null : promptSetting(readSettings(), message.guild.id, key, botKey);
+        const selfMember = (!isDM && !isThread)
+          ? await message.guild.members?.fetch?.(client.user.id).catch(() => null)
+          : null;
+        const canDelegate = Boolean(selfMember && canDelegateThread(message.channel, selfMember));
+        const threadPeers = canDelegate
+          ? (debatePeers.length ? debatePeers : await manualDebatePeers(message.channel, client.user.id, botKey))
+          : [];
         const fullPrompt = [
           optionalReply && 'This is an unmentioned channel message. Follow the channel instructions to decide whether to participate. To stay silent, return exactly [[SKIP]] with no other text and do not use tools or perform actions. A reply is optional.',
           configuredPrompt?.serverText && `Agent instructions for this server:\n${configuredPrompt.serverText}`,
           configuredPrompt?.channelText && `Role and instructions for this channel:\n${configuredPrompt.channelText}`,
-          isDebate && debatePeerInstructions(debatePeers, { respondingToPeer: message.author.bot || Boolean(handoff), finalTurn }),
+          isDebate && debatePeerInstructions(debatePeers, { respondingToPeer: (message.author.bot && !message.delegatedTurn && !isDelegatedCallback) || Boolean(handoff), finalTurn }),
+          canDelegate && !finalTurn && !optionalReply && threadDelegationInstructions({ selfName: name, peers: threadPeers }),
+          activeDelegation?.status === 'open' && `This is a delegated task in a Discord thread for parent channel <#${activeDelegation.parentChannelId}>. Focus on the brief; when complete (and not handing off to another agent), give a clear final summary to report back.`,
+          isDelegatedCallback && 'A delegated thread task has completed. Incorporate its result into this channel session and give a brief update to the user.',
           history && `Recent messages in this Discord channel since your last reply (context only):\n${history}`,
           replied && `The user is replying to this message (context only):\n${replied}`,
           waitFor.length && `Replies from the agents mentioned before you in this request:\n${handoff || '(none arrived in time)'}`,
@@ -1130,20 +1182,81 @@ function startBot({
         if (optionalReply && (stopped[key] || !autoParticipationSetting(readSettings(), message.guild.id, key))) return;
         if (message.author.bot && stopped[key]) return;
         const postReply = async () => {
-          if (message.author.bot) {
+          if (message.author.bot && !message.delegatedTurn && !isDelegatedCallback) {
             // the debate may have hit its limit while this answer was being written; don't post past it
             const currentDebate = debateSetting(readSettings(), message.guild.id, key);
-            if (!currentDebate.enabled) return;
-            const { turns, noticed } = await botTurnsSinceHuman(message, { latest: true, since: resets[key]?.at });
+            if (!isDelegationHandoff && !currentDebate.enabled) return;
+            const { turns, noticed } = await botTurnsSinceHuman(message, { latest: true, since: delegationSince });
             if (noticed || turns >= currentDebate.maxTurns) {
               console.log(`[${name}] dropped a late debate reply (limit reached while it ran)`);
               return;
             }
           }
           stopTyping();
-          const reply = isDebate
-            ? resolveDebateHandoff(text || '(empty response)', debatePeers, { recoverInvalidHandoff: message.author.bot && !finalTurn })
+          let reply = isDebate
+            ? resolveDebateHandoff(text || '(empty response)', debatePeers, { recoverInvalidHandoff: message.author.bot && !message.delegatedTurn && !isDelegatedCallback && !finalTurn })
             : text || '(empty response)';
+          const spawnedSelfTurns = [];
+          if (canDelegate && reply.includes('[[THREAD:')) {
+            const { cleanedText, delegations } = parseThreadDelegations(reply);
+            if (delegations.length) {
+              const selfInfo = {
+                id: client.user.id, name,
+                displayName: selfMember?.displayName || name,
+                username: client.user.username || name,
+                botKey,
+              };
+              const openedLines = [];
+              for (const item of delegations) {
+                try {
+                  const target = resolveDelegationTarget(item.target, { self: selfInfo, peers: threadPeers });
+                  const thread = await message.channel.threads.create({
+                    name: item.title,
+                    autoArchiveDuration: 1440,
+                  });
+                  const handoffContent = target.isSelf
+                    ? `**Delegated task (${item.title}):**\n${item.brief}`
+                    : `<@${target.id}>\n\n**Delegated by ${name}:**\n${item.brief}`;
+                  const handoffMsg = await thread.send({
+                    content: handoffContent,
+                    allowedMentions: target.isSelf ? { parse: [] } : { users: [target.id] },
+                  });
+                  recordDelegation(delegationsFile, thread.id, {
+                    parentChannelId: key,
+                    parentBotKey: botKey,
+                    parentBotId: client.user.id,
+                    parentBotName: name,
+                    targetBotId: target.id,
+                    title: item.title,
+                    createdAt: handoffMsg?.createdTimestamp || Date.now(),
+                    handoffMessageId: handoffMsg?.id || null,
+                  });
+                  openedLines.push(`🧵 Opened thread <#${thread.id}> — ${item.title} (${target.isSelf ? name : `<@${target.id}>`})`);
+                  if (target.isSelf) {
+                    spawnedSelfTurns.push({
+                      id: handoffMsg?.id || `delegated-${Date.now()}`,
+                      channelId: thread.id,
+                      channel: thread,
+                      author: { id: client.user.id, username: client.user.username || name, bot: true },
+                      guild: message.guild,
+                      content: item.brief,
+                      components: [],
+                      embeds: [],
+                      attachments: new Map(),
+                      messageSnapshots: new Map(),
+                      createdTimestamp: handoffMsg?.createdTimestamp || Date.now(),
+                      mentions: { has: (u) => u?.id === client.user.id, users: new Map([[client.user.id, client.user]]), members: new Map() },
+                      delegatedTurn: true,
+                    });
+                  }
+                } catch (err) {
+                  console.error(`[${name}] Failed to open delegated thread "${item.title}":`, err);
+                  openedLines.push(`⚠️ Could not open thread "${item.title}": ${err.message}`);
+                }
+              }
+              reply = [cleanedText, openedLines.join('\n')].filter(Boolean).join('\n\n');
+            }
+          }
           if (progress) await progress.cancel();
           if (draft && !isDebate) await draft.finish(message, reply);
           else {
@@ -1152,6 +1265,54 @@ function startBot({
           }
           archiveTurn({ bot: botKey, name, channelId: key, channel: isDM ? 'DM' : message.channel.name,
             author: message.author.username, authorIsBot: message.author.bot, request: requestText, reply });
+          for (const synth of spawnedSelfTurns) {
+            void onMessage(synth).catch((err) => console.error(`[${name}] Self-delegated thread turn failed:`, err));
+          }
+          if (isThread) {
+            const currentDelegation = getDelegation(delegationsFile, key);
+            if (currentDelegation && currentDelegation.status === 'open') {
+              const handedOff = isDebate && !finalTurn && debatePeers.some((peer) => reply.includes(`<@${peer.id}>`));
+              if (!handedOff) {
+                const finished = completeDelegation(delegationsFile, key, { completedByBotId: client.user.id });
+                if (finished) {
+                  const parentChannel = client.channels.cache.get(finished.parentChannelId)
+                    || await client.channels.fetch?.(finished.parentChannelId).catch(() => null);
+                  if (parentChannel) {
+                    const isSelfParent = finished.parentBotId === client.user.id;
+                    const callbackText = formatThreadCallback({
+                      threadId: key,
+                      title: finished.title,
+                      summary: reply,
+                      parentBotId: finished.parentBotId,
+                      isSelf: isSelfParent,
+                    });
+                    await parentChannel.send({
+                      content: callbackText,
+                      allowedMentions: isSelfParent ? { parse: [] } : { users: [finished.parentBotId] },
+                    }).catch((err) => console.error(`[${name}] Thread callback failed:`, err));
+                    if (isSelfParent) {
+                      void onMessage({
+                        id: `callback-${key}-${Date.now()}`,
+                        channelId: finished.parentChannelId,
+                        channel: parentChannel,
+                        author: { id: client.user.id, username: client.user.username || name, bot: true },
+                        guild: parentChannel.guild || message.guild,
+                        content: `[Delegated thread <#${key}> (${finished.title}) completed]\n\n${truncateSummary(reply)}`,
+                        components: [],
+                        embeds: [],
+                        attachments: new Map(),
+                        messageSnapshots: new Map(),
+                        createdTimestamp: Date.now(),
+                        mentions: { has: (u) => u?.id === client.user.id, users: new Map([[client.user.id, client.user]]), members: new Map() },
+                        delegatedTurn: true,
+                        delegatedCallback: true,
+                      }).catch((err) => console.error(`[${name}] Self callback turn failed:`, err));
+                    }
+                  }
+                }
+              }
+            }
+          }
         };
         if (message.author.bot) await withChannelTurnLock(key, async () => {
           teamStops.refresh();
@@ -1993,6 +2154,6 @@ function startBot({
   return client;
 }
 
-module.exports = { startBot, untilText, usageEmbed, resumePanel, messageFromContext, createDraft, createProgress, sendTurnError,
+module.exports = { startBot, untilText, usageEmbed, resumePanel, messageFromContext, createDraft, createProgress, sendTurnError, canDebate, canDelegateThread,
   isPrivateChannel, shouldAutoReply, shouldHandleMessageUpdate, modelPrefForChannel, saveModelPref, modelPanel,
   trackedChannelGuilds, reconcileDeletedChannels, repliedText };
