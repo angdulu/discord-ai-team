@@ -212,7 +212,7 @@ function createProgress(channel, { getComponents, getQueueCount, getDraftText, s
 // progress card are created lazily (optional replies commit only once they speak).
 // Register it after the runner's own bookkeeping listeners so the call order
 // matches the pre-refactor inline callbacks exactly.
-function attachDiscordTurnRenderer(events, { getDraft = () => null, getProgress = () => null, hideText = () => false } = {}) {
+function attachDiscordTurnRenderer(events, { message = null, name = '', getDraft = () => null, getProgress = () => null, hideText = () => false } = {}) {
   const offs = [
     events.on('text', ({ text }) => {
       if (hideText(text)) return;
@@ -222,6 +222,21 @@ function attachDiscordTurnRenderer(events, { getDraft = () => null, getProgress 
     events.on('tool_status', ({ label }) => { getProgress()?.update(label); }),
     events.on('thought', ({ text }) => { getProgress()?.commentary(text); }),
     events.on('control', () => { getProgress()?.refresh(); }),
+    events.on('done', async ({ text, allowedMentions, useDraft, skipped, aborted } = {}) => {
+      if (skipped || aborted || !message) return;
+      const progress = getProgress();
+      const draft = getDraft();
+      if (progress) await progress.cancel();
+      if (draft && useDraft) await draft.finish(message, text);
+      else await sendChunked(message, text, undefined, allowedMentions);
+    }),
+    events.on('error', async ({ error, aborted, name: errorName } = {}) => {
+      if (aborted || !message) return;
+      const progress = getProgress();
+      const draft = getDraft();
+      if (progress) await progress.cancel();
+      await sendTurnError(message, errorName || name, error, draft);
+    }),
   ];
   return () => { for (const off of offs) off(); };
 }

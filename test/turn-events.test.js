@@ -1,7 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createTurnEvents, runTurnWithEvents, TURN_EVENTS } = require('../src/turn-events');
-const { attachDiscordTurnRenderer, createDraft, createProgress } = require('../src/discord-output');
+const crypto = require('crypto');
+const { createDraft, createProgress, sendChunked, sendTurnError, attachDiscordTurnRenderer } = require('../src/discord-output');
 
 function recorder(events) {
   const log = [];
@@ -134,6 +135,7 @@ async function playTurn(t, wire) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   let now = 1_000_000;
   t.mock.method(Date, 'now', () => now);
+  t.mock.method(crypto, 'randomBytes', (n) => Buffer.alloc(n, 0x42));
   const { channel, ops } = recordingChannel();
   const progress = createProgress(channel, { getDraftText: () => draft.preview });
   const draft = createDraft(channel);
@@ -176,4 +178,131 @@ test('Discord output via turn events is byte-identical to the former inline call
   });
   assert.ok(inline.length >= 6, `expected a realistic op trace, got ${inline.length}`);
   assert.deepEqual(viaEvents, inline);
+});
+
+
+test('emitAsync awaits async listeners and runTurnWithEvents respects emitTerminal: false', async () => {
+  const events = createTurnEvents();
+  const order = [];
+  events.on('done', async ({ text }) => {
+    await new Promise((r) => setTimeout(r, 10));
+    order.push(`async:${text}`);
+  });
+  events.on('done', ({ text }) => order.push(`sync:${text}`));
+  await events.emitAsync('done', { text: 'ok' });
+  assert.deepEqual(order, ['sync:ok', 'async:ok']);
+
+  const deferred = createTurnEvents();
+  const seen = [];
+  for (const type of ['text', 'done', 'error']) deferred.on(type, (p) => seen.push([type, p]));
+  const result = await runTurnWithEvents(
+    async (p, s, m, sig, img, onUpdate) => { onUpdate('stream'); return 'final'; },
+    {}, deferred, { emitTerminal: false },
+  );
+  assert.equal(result, 'final');
+  await assert.rejects(runTurnWithEvents(
+    async () => { throw new Error('boom'); },
+    {}, deferred, { emitTerminal: false },
+  ), /boom/);
+  assert.deepEqual(seen, [['text', { text: 'stream' }]]);
+});
+
+async function playFinalTurn(t, { useDraft = true, allowedMentions, viaEvents = false }) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let now = 2_000_000;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(crypto, 'randomBytes', (n) => Buffer.alloc(n, 0x42));
+  const { channel, ops } = recordingChannel();
+  const message = { channel };
+  const progress = createProgress(channel, { getDraftText: () => draft?.preview || '' });
+  const draft = useDraft ? createDraft(channel) : null;
+  const events = createTurnEvents();
+  if (viaEvents) {
+    attachDiscordTurnRenderer(events, { message, name: 'Geminibot', getDraft: () => draft, getProgress: () => progress });
+  }
+  const tick = async (ms) => { now += ms; t.mock.timers.tick(ms); for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
+  await tick(0);
+  if (viaEvents) events.emit('text', { text: 'Drafting' });
+  else { draft?.update('Drafting'); progress.draftUpdated(); }
+  await tick(2100);
+  const finalText = `Intro\n\n\`\`\`js\n${'const a = 1;\n'.repeat(180)}\`\`\`\n\nDone.`;
+  if (viaEvents) {
+    await events.emitAsync('done', { result: finalText, text: finalText, allowedMentions, useDraft });
+  } else {
+    await progress.cancel();
+    if (draft && useDraft) await draft.finish(message, finalText);
+    else await sendChunked(message, finalText, undefined, allowedMentions);
+  }
+  await tick(0);
+  return ops;
+}
+
+test('Discord final reply via done event is byte-identical to direct postReply', async (t) => {
+  for (const scenario of [
+    { useDraft: true, allowedMentions: undefined },
+    { useDraft: false, allowedMentions: { users: ['peer-1'] } },
+  ]) {
+    const direct = await playFinalTurn(t, { ...scenario, viaEvents: false });
+    t.mock.timers.reset();
+    t.mock.reset();
+    const viaEvents = await playFinalTurn(t, { ...scenario, viaEvents: true });
+    assert.ok(direct.length >= 2);
+    assert.deepEqual(viaEvents, direct);
+    t.mock.timers.reset();
+    t.mock.reset();
+  }
+});
+
+async function playErrorTurn(t, { error, hasDraft = true, viaEvents = false }) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let now = 3_000_000;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(crypto, 'randomBytes', (n) => Buffer.alloc(n, 0x42));
+  const { channel, ops } = recordingChannel();
+  const message = { channel };
+  const progress = createProgress(channel, { getDraftText: () => draft?.preview || '' });
+  const draft = hasDraft ? createDraft(channel) : null;
+  const events = createTurnEvents();
+  if (viaEvents) {
+    attachDiscordTurnRenderer(events, { message, name: 'Claudebot', getDraft: () => draft, getProgress: () => progress });
+  }
+  const tick = async (ms) => { now += ms; t.mock.timers.tick(ms); for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
+  await tick(0);
+  if (viaEvents) {
+    await events.emitAsync('error', { error, name: 'Claudebot' });
+  } else {
+    await progress.cancel();
+    await sendTurnError(message, 'Claudebot', error, draft);
+  }
+  await tick(0);
+  return ops;
+}
+
+test('Discord turn error via error event is byte-identical to direct sendTurnError', async (t) => {
+  const errPlain = new Error('CLI exited 1');
+  const errPartial = Object.assign(new Error('prompt is too long'), { partialText: 'Partial answer' });
+  for (const scenario of [
+    { error: errPlain, hasDraft: true },
+    { error: errPlain, hasDraft: false },
+    { error: errPartial, hasDraft: true },
+  ]) {
+    const direct = await playErrorTurn(t, { ...scenario, viaEvents: false });
+    t.mock.timers.reset();
+    t.mock.reset();
+    const viaEvents = await playErrorTurn(t, { ...scenario, viaEvents: true });
+    assert.ok(direct.length >= 2);
+    assert.deepEqual(viaEvents, direct);
+    t.mock.timers.reset();
+    t.mock.reset();
+  }
+});
+
+test('Discord renderer ignores skipped and aborted terminal events', async () => {
+  const { channel, ops } = recordingChannel();
+  const events = createTurnEvents();
+  attachDiscordTurnRenderer(events, { message: { channel }, name: 'Geminibot' });
+  await events.emitAsync('done', { text: '', skipped: true });
+  await events.emitAsync('done', { text: '', aborted: true });
+  await events.emitAsync('error', { error: new Error('aborted'), aborted: true });
+  assert.deepEqual(ops, []);
 });
