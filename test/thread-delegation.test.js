@@ -313,3 +313,20 @@ test("end-to-end self-delegation opens thread, runs task, and injects callback i
   assert.ok(parentChannel.sent.some((m) => String(m.content || "").includes("🧵 Opened thread <#100000000000000042>")));
   assert.ok(parentChannel.sent.some((m) => String(m.content || "").includes("🧵 Thread <#100000000000000042> (Audit parser) finished.")));
 });
+
+test("parseThreadDelegations preserves briefs containing inline backticks", () => {
+  const input = [
+    "[[THREAD: runner 이벤트 분리 (Hermes 2번) | Claudebot]]",
+    "목표: Mac `~/Documents/hub/discord-bots`의 `src/runner.js`를 리팩터링해요.",
+    "배경: `thought` / `tool_status` / `text` 이벤트 분리.",
+    "[[/THREAD]]",
+    "",
+    "위 쓰레드로 넘겼어요.",
+  ].join("\n");
+  const { cleanedText, delegations } = parseThreadDelegations(input);
+  assert.equal(delegations.length, 1);
+  assert.equal(delegations[0].title, "runner 이벤트 분리 (Hermes 2번)");
+  assert.equal(delegations[0].target, "Claudebot");
+  assert.match(delegations[0].brief, /src\/runner\.js/);
+  assert.equal(cleanedText, "위 쓰레드로 넘겼어요.");
+});
