@@ -31,16 +31,11 @@ function createTurnEvents() {
     emit(type, payload) {
       for (const listener of [...(listeners.get(type) || [])]) listener(payload);
     },
-    async emitAsync(type, payload) {
-      const results = [];
-      for (const listener of [...(listeners.get(type) || [])]) results.push(listener(payload));
-      await Promise.all(results);
-    },
   };
 }
 
 // Run one provider turn (provider.run signature) and publish its callbacks as events.
-async function runTurnWithEvents(runPrompt, { prompt, sessionId, modelId, signal, images }, events, { emitTerminal = true } = {}) {
+async function runTurnWithEvents(runPrompt, { prompt, sessionId, modelId, signal, images }, events) {
   let result;
   try {
     result = await runPrompt(prompt, sessionId, modelId, signal, images,
@@ -53,10 +48,10 @@ async function runTurnWithEvents(runPrompt, { prompt, sessionId, modelId, signal
         onControl: (control) => { events.emit('control', { control }); },
       });
   } catch (error) {
-    if (emitTerminal) events.emit('error', { error });
+    events.emit('error', { error });
     throw error;
   }
-  if (emitTerminal) events.emit('done', { result, text: typeof result === 'string' ? result : result?.text });
+  events.emit('done', { result, text: typeof result === 'string' ? result : result?.text });
   return result;
 }
 
