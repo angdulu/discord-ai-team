@@ -70,10 +70,12 @@ function controlComponents({ ephemeral = false } = {}) {
   return [new ActionRowBuilder().addComponents(
     button('control:settings', 'Agent settings'), button('control:model', 'Model'),
     button('control:usage', 'Usage'),
-    ...(ephemeral ? [button('control:post-panel', 'Post')] : []),
   ), new ActionRowBuilder().addComponents(
     button('control:new', 'New conversation'), button('control:resume', 'Resume'),
-    button('control:rename', 'Rename'), button('control:refresh-panel', 'Refresh'),
+    button('control:rename', 'Rename'),
+  ), new ActionRowBuilder().addComponents(
+    button('control:refresh-panel', 'Refresh'),
+    ...(ephemeral ? [button('control:post-panel', 'Post')] : []),
   )];
 }
 
