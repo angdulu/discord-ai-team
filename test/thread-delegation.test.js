@@ -8,6 +8,7 @@ const {
   parseThreadDelegations,
   resolveDelegationTarget,
   threadDelegationInstructions,
+  resolveThreadModelPref,
   formatThreadCallback,
   recordDelegation,
   getDelegation,
@@ -41,11 +42,13 @@ test("parseThreadDelegations extracts one or more blocks and ignores fenced/inli
   assert.deepEqual(delegations[0], {
     title: "Review the release notes",
     target: "Geminibot",
+    modelSpec: "",
     brief: "Goal: Review the first release notes draft.\nFiles: docs/release-notes.md",
   });
   assert.deepEqual(delegations[1], {
     title: "Check tests",
     target: "",
+    modelSpec: "",
     brief: "Goal: Run npm test and report failures.",
   });
   assert.match(cleanedText, /Starting parallel checks\./);
@@ -329,4 +332,31 @@ test("parseThreadDelegations preserves briefs containing inline backticks", () =
   assert.equal(delegations[0].target, "Claudebot");
   assert.match(delegations[0].brief, /src\/runner\.js/);
   assert.equal(cleanedText, "I delegated the work to the thread above.");
+});
+
+test("parseThreadDelegations parses optional 3rd model/effort field", () => {
+  const input = [
+    "[[THREAD: Deep audit | Geminibot | hydrogen high]]",
+    "Goal: Check edge cases.",
+    "[[/THREAD]]",
+  ].join("\n");
+  const { delegations } = parseThreadDelegations(input);
+  assert.equal(delegations.length, 1);
+  assert.equal(delegations[0].target, "Geminibot");
+  assert.equal(delegations[0].modelSpec, "hydrogen high");
+});
+
+test("resolveThreadModelPref inherits parent pref when empty and applies model/effort overrides", () => {
+  const models = [
+    { key: "opus", label: "Claude Opus 5.5", efforts: ["low", "medium", "high", "max"], defaultEffort: "medium", id: (e) => `opus-${e}` },
+    { key: "sonnet", label: "Claude Sonnet 5.5", efforts: ["low", "medium", "high"], defaultEffort: "medium", id: (e) => `sonnet-${e}` },
+  ];
+  // Inherit parent channel preference when spec is empty
+  assert.deepEqual(resolveThreadModelPref(models, "", { model: "sonnet", effort: "low" }), { model: "sonnet", effort: "low" });
+  // Effort-only override keeps inherited model
+  assert.deepEqual(resolveThreadModelPref(models, "high", { model: "sonnet", effort: "low" }), { model: "sonnet", effort: "high" });
+  // Model + effort override
+  assert.deepEqual(resolveThreadModelPref(models, "opus max", { model: "sonnet", effort: "low" }), { model: "opus", effort: "max" });
+  // Model-only override clears old model effort so new model default applies
+  assert.deepEqual(resolveThreadModelPref(models, "sonnet", { model: "opus", effort: "max" }), { model: "sonnet" });
 });
