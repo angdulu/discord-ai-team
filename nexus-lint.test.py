@@ -49,5 +49,17 @@ updated: 2026-09-01
             # Relative wiki link resolves to a sibling before a basename search.
             self.assertNotIn('ambiguous-link', result['counts'])
             self.assertGreaterEqual(result['counts']['size'], 2)
+    def test_agent_memory_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mem = root / 'nexus/agent-memory'
+            mem.mkdir(parents=True)
+            (mem / 'MEMORY.md').write_text('# Memory Index\n- [A](a.md)\n')
+            (mem / 'a.md').write_text('---\nname: a\n---\n[[not-written-yet]]\n')
+            (root / 'nexus/notes').mkdir()
+            (root / 'nexus/notes/n.md').write_text('---\ntags: [engineering]\n---\n[[agent-memory/a]]\n')
+            result = lint.scan(root)
+            self.assertEqual(result['findings'], [])
+            self.assertEqual(result['pages'], 1)
 if __name__ == '__main__':
     unittest.main()

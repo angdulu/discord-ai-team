@@ -44,7 +44,8 @@ def scan(root, today=None):
     findings = []
     def add(kind, path, detail):
         findings.append({'kind': kind, 'path': path, 'detail': detail})
-    pages = list((root / 'nexus').rglob('*.md'))
+    # nexus/agent-memory/ is Claude Code auto-memory (own format, dangling [[slugs]] by design).
+    pages = [p for p in (root / 'nexus').rglob('*.md') if 'agent-memory' not in p.relative_to(root).parts]
     for file in sorted(pages):
         rel = file.relative_to(root).as_posix()
         if file.is_symlink() or file.name == 'nexus-health-report.md':
