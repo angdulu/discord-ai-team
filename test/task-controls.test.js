@@ -863,7 +863,7 @@ test('panel opens ephemerally with Post and posts a persistent channel panel wit
   assert.equal(opened.deferOptions.flags, MessageFlags.Ephemeral);
   assert.match(opened.response.content, /Use \*\*Post\*\*/);
   assert.deepEqual(controls(opened.response).map((item) => item.label),
-    ['Agent settings', 'Model', 'Usage', 'New conversation', 'Resume', 'Rename', 'Refresh', 'Post']);
+    ['Agent settings', 'Model', 'Usage', 'New conversation', 'Resume', 'Rename', 'Status', 'Refresh', 'Post']);
   const legacyMenu = await ui.click('', { kind: 'context', commandName: 'Panel' });
   assert.equal(legacyMenu.deferOptions.flags, MessageFlags.Ephemeral);
 
@@ -873,7 +873,7 @@ test('panel opens ephemerally with Post and posts a persistent channel panel wit
   const publicPanel = ui.target.sent[0];
   assert.match(publicPanel.content, /Pin this message/);
   assert.deepEqual(controls(publicPanel).map((item) => item.label),
-    ['Agent settings', 'Model', 'Usage', 'New conversation', 'Resume', 'Rename', 'Refresh']);
+    ['Agent settings', 'Model', 'Usage', 'New conversation', 'Resume', 'Rename', 'Status', 'Refresh']);
   for (const label of ['Queue', 'Stop', 'Stop all', 'Post panel to channel', 'Refresh panel', 'Completion alerts', 'Debate settings', 'All usage', 'Dismiss']) {
     assert.ok(!controls(publicPanel).some((item) => item.label === label));
   }

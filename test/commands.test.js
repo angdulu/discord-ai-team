@@ -14,11 +14,11 @@ test('the main panel keeps settings, conversation, and panel actions in three co
   const publicIds = new Set(controlComponents()
     .flatMap((row) => row.toJSON().components.map((component) => component.custom_id)));
   assert.deepEqual(publicIds, new Set(['control:settings', 'control:model', 'control:usage',
-    'control:new', 'control:resume', 'control:rename', 'control:refresh-panel']));
+    'control:new', 'control:resume', 'control:rename', 'control:status', 'control:refresh-panel']));
   const ephemeralIds = new Set(controlComponents({ ephemeral: true })
     .flatMap((row) => row.toJSON().components.map((component) => component.custom_id)));
   assert.deepEqual(ephemeralIds, new Set(['control:settings', 'control:model', 'control:usage',
-    'control:new', 'control:resume', 'control:rename', 'control:refresh-panel', 'control:post-panel']));
+    'control:new', 'control:resume', 'control:rename', 'control:status', 'control:refresh-panel', 'control:post-panel']));
   assert.equal(controlComponents().length, 3);
   assert.equal(controlComponents({ ephemeral: true }).length, 3);
   assert.ok(controlComponents().every((row) => row.toJSON().components.length <= 3));

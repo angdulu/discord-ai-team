@@ -140,6 +140,7 @@ module.exports = function claudeProvider({ workdir, permission, getPermission = 
     const worker = entry?.worker || startWorker(sessionId, modelId, images, mode);
     let partial = '';
     let activeSessionId = sessionId;
+    let contextUsed;
     const out = await worker.request({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: prompt }] } }, (event) => {
       if (event.type === 'system' && event.subtype === 'init' && event.session_id) {
         activeSessionId = event.session_id;
@@ -150,6 +151,12 @@ module.exports = function claudeProvider({ workdir, permission, getPermission = 
         if (event.event?.type === 'message_start') {
           partial = '';
           onProgress?.('Thinking');
+          const usage = event.event.message?.usage;
+          if (usage) contextUsed = (usage.input_tokens || 0) + (usage.cache_read_input_tokens || 0) +
+            (usage.cache_creation_input_tokens || 0);
+        }
+        if (event.event?.type === 'message_delta' && contextUsed !== undefined && event.event.usage?.output_tokens) {
+          contextUsed += event.event.usage.output_tokens;
         }
         if (event.event?.type === 'content_block_delta' && event.event.delta?.type === 'text_delta') {
           partial += event.event.delta.text || '';
@@ -181,6 +188,10 @@ module.exports = function claudeProvider({ workdir, permission, getPermission = 
     if (out.is_error) {
       worker.close();
       throw new Error(out.result || out.subtype || 'claude error');
+    }
+    if (contextUsed !== undefined) {
+      const windows = Object.values(out.modelUsage || {}).map((m) => m?.contextWindow).filter(Number.isFinite);
+      hooks.onContext?.({ used: contextUsed, limit: windows.length ? Math.max(...windows) : null });
     }
     let text = (out.result || '').trim();
     if (out.permission_denials && out.permission_denials.length) {

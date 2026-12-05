@@ -74,8 +74,14 @@ function controlComponents({ ephemeral = false } = {}) {
     button('control:new', 'New conversation'), button('control:resume', 'Resume'),
     button('control:rename', 'Rename'),
   ), new ActionRowBuilder().addComponents(
-    button('control:refresh-panel', 'Refresh'),
+    button('control:status', 'Status'), button('control:refresh-panel', 'Refresh'),
     ...(ephemeral ? [button('control:post-panel', 'Post')] : []),
+  )];
+}
+
+function statusComponents() {
+  return [new ActionRowBuilder().addComponents(
+    button('control:status', 'Refresh'), button('control:refresh-panel', 'Panel'),
   )];
 }
 
@@ -157,4 +163,4 @@ function queuePanel(tasks, channelId, userId, name) {
   };
 }
 
-module.exports = { controlComponents, panelView, formatElapsed, formatActiveWorkers, usageComponents, usageAllComponents, taskComponents, inputModal, createTaskStore, queuePanel };
+module.exports = { controlComponents, panelView, formatElapsed, formatActiveWorkers, statusComponents, usageComponents, usageAllComponents, taskComponents, inputModal, createTaskStore, queuePanel };
