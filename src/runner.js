@@ -30,7 +30,7 @@ const {
 const { agentSettingsView, debateSettingsView } = require('./agent-ui');
 const { debatePeerInstructions, resolveDebateHandoff } = require('./peer-mentions');
 const {
-  parseThreadDelegations, resolveDelegationTarget, threadDelegationInstructions,
+  parseThreadDelegations, resolveDelegationTarget, threadDelegationInstructions, resolveThreadModelPref,
   formatThreadCallback, truncateSummary, recordDelegation, getDelegation,
   completeDelegation, consumeCallbackDelegation, deleteDelegation,
 } = require('./thread-delegation');
@@ -855,6 +855,14 @@ function startBot({
             historySetting(readSettings(), message.guild.id, key, botKey, historyLimit).limit, resets[key]?.at),
           repliedText(message),
         ]);
+        if (models && activeDelegation && !prefs[key]) {
+          const inherited = modelPrefForChannel(prefs, activeDelegation.parentChannelId);
+          const threadPref = resolveThreadModelPref(models, activeDelegation.modelSpec, inherited);
+          if (threadPref.model || threadPref.effort) {
+            saveModelPref(prefs, key, threadPref);
+            saveJson(prefsFile, prefs);
+          }
+        }
         const modelId = models ? resolvePref(models, modelPrefForChannel(prefs, key)).modelId : undefined;
         const waitFor = isDM ? [] : earlierMentionedBots(message, client.user.id);
         if (waitFor.length) {
@@ -1027,10 +1035,12 @@ function startBot({
                     parentBotName: name,
                     targetBotId: target.id,
                     title: item.title,
+                    modelSpec: item.modelSpec || '',
                     createdAt: handoffMsg?.createdTimestamp || Date.now(),
                     handoffMessageId: handoffMsg?.id || null,
                   });
-                  openedLines.push(`🧵 Opened thread <#${thread.id}> — ${item.title} (${target.isSelf ? name : `<@${target.id}>`})`);
+                  const modelTag = item.modelSpec ? ` · ${item.modelSpec}` : '';
+                  openedLines.push(`🧵 Opened thread <#${thread.id}> — ${item.title} (${target.isSelf ? name : `<@${target.id}>`}${modelTag})`);
                   if (target.isSelf) {
                     spawnedSelfTurns.push({
                       id: handoffMsg?.id || `delegated-${Date.now()}`,

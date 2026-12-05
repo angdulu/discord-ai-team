@@ -12,8 +12,9 @@ function splitCodeAndText(text) {
 function parseHeader(rawHeader) {
   const parts = String(rawHeader || "").split("|");
   const title = (parts[0] || "").trim().replace(/\s+/g, " ").slice(0, MAX_THREAD_NAME);
-  const target = parts.slice(1).join("|").trim();
-  return { title: title || "Delegated task", target };
+  const target = (parts[1] || "").trim();
+  const modelSpec = parts.slice(2).join("|").trim();
+  return { title: title || "Delegated task", target, modelSpec };
 }
 
 function parseThreadDelegations(text) {
@@ -24,8 +25,8 @@ function parseThreadDelegations(text) {
     return part.replace(THREAD_BLOCK_RE, (match, rawHeader, rawBrief) => {
       const brief = String(rawBrief || "").trim();
       if (!brief) return match;
-      const { title, target } = parseHeader(rawHeader);
-      delegations.push({ title, target, brief });
+      const { title, target, modelSpec } = parseHeader(rawHeader);
+      delegations.push({ title, target, modelSpec, brief });
       return "";
     });
   });
@@ -78,12 +79,67 @@ function threadDelegationInstructions({ selfName, peers = [] } = {}) {
   ];
   return [
     "To delegate a self-contained task to a new Discord thread (keeping this channel clean and running in parallel), emit one or more blocks:",
-    "[[THREAD: Short thread title | TargetAgent]]",
+    "[[THREAD: Short thread title | TargetAgent | optional model/effort]]",
     "Goal, up to 3 lines of context, and relevant file paths (do not dump full history).",
     "[[/THREAD]]",
     `Available thread targets: ${targets.join(", ")}.`,
+    "If model/effort is omitted, the thread inherits this channel\x27s model setting (or default). Example overrides: high, sonnet high, hydrogen low, flash.",
     "Only open a thread when delegating substantive isolated/parallel work or when asked; when the thread finishes, its summary is posted back here.",
   ].join("\n");
+}
+
+function resolveThreadModelPref(models, spec, fallbackPref = {}) {
+  const base = fallbackPref && typeof fallbackPref === "object" ? { ...fallbackPref } : {};
+  if (!Array.isArray(models) || !models.length) return base;
+  const raw = String(spec || "").trim();
+  if (!raw) return base;
+
+  const allEfforts = new Set();
+  for (const m of models) {
+    if (Array.isArray(m.efforts)) {
+      for (const e of m.efforts) allEfforts.add(String(e).toLocaleLowerCase());
+    }
+  }
+  const tokens = raw.split(/[\s/,]+/).filter(Boolean);
+  let requestedEffort = null;
+  const modelTokens = [];
+  for (const tok of tokens) {
+    const low = tok.toLocaleLowerCase();
+    if (!requestedEffort && allEfforts.has(low)) {
+      requestedEffort = low;
+    } else {
+      modelTokens.push(low);
+    }
+  }
+
+  let matchedModel = null;
+  const query = modelTokens.join(" ").trim();
+  if (query) {
+    matchedModel = models.find((m) =>
+      String(m.key || "").toLocaleLowerCase() === query ||
+      String(m.label || "").toLocaleLowerCase() === query
+    );
+    if (!matchedModel) {
+      matchedModel = models.find((m) => {
+        const hay = `${m.key || ""} ${m.label || ""}`.toLocaleLowerCase();
+        return modelTokens.every((t) => hay.includes(t));
+      });
+    }
+  }
+
+  const next = { ...base };
+  if (matchedModel) {
+    next.model = matchedModel.key;
+    if (base.model !== matchedModel.key && !requestedEffort) {
+      delete next.effort;
+    }
+  }
+  const activeModel = models.find((m) => m.key === next.model) || models[0];
+  if (requestedEffort && Array.isArray(activeModel?.efforts)) {
+    const exact = activeModel.efforts.find((e) => String(e).toLocaleLowerCase() === requestedEffort);
+    if (exact) next.effort = exact;
+  }
+  return next;
 }
 
 function truncateSummary(text, maxChars = MAX_CALLBACK_SUMMARY) {
@@ -184,6 +240,7 @@ module.exports = {
   parseThreadDelegations,
   resolveDelegationTarget,
   threadDelegationInstructions,
+  resolveThreadModelPref,
   formatThreadCallback,
   truncateSummary,
   readDelegations,
