@@ -73,3 +73,19 @@ test('an unreadable registry is reported instead of overwriting peers and a late
   assert.equal(registry.chatgpt.id, 'chatgpt');
   assert.equal(registry.claude.id, 'claude');
 });
+
+test('a refresh requested during an in-flight write coalesces into one follow-up write with the latest state', async (t) => {
+  const file = registryFile(t);
+  let tasks = [{ channelId: '1', status: 'running', label: 'Thinking' }];
+  const registration = createAgentRegistration({ key: 'gemini', file, intervalMs: 60000,
+    getAgent: () => ({ name: 'Geminibot', id: 'g1', pid: process.pid, activeTasks: tasks }) });
+  t.after(() => registration.close());
+  const first = registration.refresh();
+  tasks = [];
+  const second = registration.refresh();
+  const third = registration.refresh();
+  assert.equal(second, third);
+  await Promise.all([first, second]);
+  const registry = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual(registry.gemini.activeTasks, []);
+});

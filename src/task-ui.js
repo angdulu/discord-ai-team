@@ -6,6 +6,66 @@ function button(id, label, style = ButtonStyle.Secondary) {
   return new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
 }
 
+function formatElapsed(ms) {
+  const totalSeconds = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours) return minutes ? `${hours}h ${minutes}m` : `${hours}h`;
+  return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`;
+}
+
+function formatChannelLabel(item) {
+  if (!item.guildId) return 'DM';
+  if (/^\d+$/.test(String(item.channelId || ''))) return `<#${item.channelId}>`;
+  return `#${item.channelName || item.channelId || 'channel'}`;
+}
+
+function formatActiveWorkers(entries, now = Date.now()) {
+  if (!Array.isArray(entries) || !entries.length) return 'All agents idle.';
+  const groups = new Map();
+  for (const item of entries) {
+    if (!item || !['running', 'queued'].includes(item.status)) continue;
+    const botName = item.botName || 'Agent';
+    const key = `${botName}:${item.channelId || ''}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { botName, channelId: item.channelId, guildId: item.guildId, channelName: item.channelName, running: null, queuedCount: 0, earliestQueuedAt: null };
+      groups.set(key, group);
+    }
+    if (item.status === 'running') {
+      if (!group.running || (item.startedAt || 0) < (group.running.startedAt || 0)) group.running = item;
+    } else {
+      group.queuedCount++;
+      const at = item.queuedAt || now;
+      if (group.earliestQueuedAt === null || at < group.earliestQueuedAt) group.earliestQueuedAt = at;
+    }
+  }
+  const rows = [...groups.values()].sort((a, b) => {
+    if (Boolean(a.running) !== Boolean(b.running)) return a.running ? -1 : 1;
+    const aAt = a.running ? (a.running.startedAt || now) : (a.earliestQueuedAt || now);
+    const bAt = b.running ? (b.running.startedAt || now) : (b.earliestQueuedAt || now);
+    return aAt - bAt;
+  });
+  if (!rows.length) return 'All agents idle.';
+  const maxRows = 15;
+  const lines = rows.slice(0, maxRows).map((group) => {
+    const where = formatChannelLabel(group);
+    if (group.running) {
+      const label = group.running.label || 'Thinking';
+      const elapsed = formatElapsed(now - (group.running.startedAt || now));
+      const extra = group.queuedCount ? ` (+${group.queuedCount} queued)` : '';
+      return `🟢 **${group.botName}** · ${where} — ${label} · ${elapsed}${extra}`;
+    }
+    const elapsed = formatElapsed(now - (group.earliestQueuedAt || now));
+    const queuedLabel = group.queuedCount > 1 ? `${group.queuedCount} queued` : 'Queued';
+    return `⏳ **${group.botName}** · ${where} — ${queuedLabel} · ${elapsed}`;
+  });
+  if (rows.length > maxRows) lines.push(`…and ${rows.length - maxRows} more`);
+  return lines.join('\n');
+}
+
 function controlComponents({ ephemeral = false } = {}) {
   return [new ActionRowBuilder().addComponents(
     button('control:settings', 'Agent settings'), button('control:model', 'Model'),
@@ -13,13 +73,14 @@ function controlComponents({ ephemeral = false } = {}) {
     ...(ephemeral ? [button('control:post-panel', 'Post')] : []),
   ), new ActionRowBuilder().addComponents(
     button('control:new', 'New conversation'), button('control:resume', 'Resume'),
-    button('control:rename', 'Rename'),
+    button('control:rename', 'Rename'), button('control:refresh-panel', 'Refresh'),
   )];
 }
 
-function panelView(name, { ephemeral = false } = {}) {
+function panelView(name, { ephemeral = false, activeWorkers } = {}) {
   const hint = ephemeral ? 'Use **Post** to keep a panel in this channel.' : 'Pin this message to keep the panel handy.';
-  return { content: `**${name} controls**\nManage this agent and conversations here. ${hint}`,
+  const statusBlock = activeWorkers !== undefined ? `\n\n**Active workers**\n${formatActiveWorkers(activeWorkers)}` : '';
+  return { content: `**${name} controls**\nManage this agent and conversations here. ${hint}${statusBlock}`,
     components: controlComponents({ ephemeral }), allowedMentions: { parse: [] } };
 }
 
@@ -59,12 +120,13 @@ function createTaskStore() {
   const tasks = new Map();
   return {
     add(channelId, userId, text, notify = false) {
-      const task = { id: randomUUID(), channelId, userId, text, notify, status: 'queued' };
+      const task = { id: randomUUID(), channelId, userId, text, notify, status: 'queued', queuedAt: Date.now() };
       tasks.set(task.id, task);
       return task;
     },
     get: (id) => tasks.get(id),
     list: (channelId) => [...tasks.values()].filter((task) => task.channelId === channelId && task.status !== 'cancelled'),
+    all: () => [...tasks.values()].filter((task) => task.status === 'running' || task.status === 'queued'),
     finish(task) { tasks.delete(task.id); },
     cancelQueued(channelId) {
       for (const task of tasks.values()) {
@@ -93,4 +155,4 @@ function queuePanel(tasks, channelId, userId, name) {
   };
 }
 
-module.exports = { controlComponents, panelView, usageComponents, usageAllComponents, taskComponents, inputModal, createTaskStore, queuePanel };
+module.exports = { controlComponents, panelView, formatElapsed, formatActiveWorkers, usageComponents, usageAllComponents, taskComponents, inputModal, createTaskStore, queuePanel };
