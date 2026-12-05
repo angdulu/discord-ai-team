@@ -313,7 +313,8 @@ test("end-to-end self-delegation opens thread, runs task, and injects callback i
   assert.equal(promptsByChannel[1].sessionId, undefined);
   assert.equal(promptsByChannel[2].sessionId, "sess-parent");
   assert.match(promptsByChannel[2].prompt, /Parser audit passed/);
-  assert.ok(parentChannel.sent.some((m) => String(m.content || "").includes("🧵 Opened thread <#000000000000000002>")));
+  assert.ok(parentChannel.sent.some((m) => String(m.content || "").includes("🧵 Opened thread <#000000000000000002> — Audit parser (Claudebot · M)")));
+  assert.ok(createdThread.sent.some((m) => Array.isArray(m.embeds) && String(m.embeds[0]?.description || "").includes("🤖 **Claudebot** · M")));
   assert.ok(parentChannel.sent.some((m) => String(m.content || "").includes("🧵 Thread <#000000000000000002> (Audit parser) finished.")));
 });
 

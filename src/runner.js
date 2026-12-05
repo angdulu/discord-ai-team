@@ -347,6 +347,14 @@ function resolvePref(models, pref) {
   return { model, effort, modelId: model.id(effort) };
 }
 
+function formatModelLabel(models, pref) {
+  if (!Array.isArray(models) || !models.length) return '';
+  const { model, effort } = resolvePref(models, pref || {});
+  if (!model?.label) return '';
+  const cleanLabel = model.label.replace(/\s*\(account default\)$/i, '').trim();
+  return effort ? `${cleanLabel} · ${effort}` : cleanLabel;
+}
+
 function modelPrefForChannel(prefs, channelId) {
   return prefs[channelId] || {};
 }
@@ -855,6 +863,7 @@ function startBot({
             historySetting(readSettings(), message.guild.id, key, botKey, historyLimit).limit, resets[key]?.at),
           repliedText(message),
         ]);
+        const announceDelegatedModel = Boolean(models && activeDelegation?.status === 'open' && !sessions[key]);
         if (models && activeDelegation && !prefs[key]) {
           const inherited = modelPrefForChannel(prefs, activeDelegation.parentChannelId);
           const threadPref = resolveThreadModelPref(models, activeDelegation.modelSpec, inherited);
@@ -863,7 +872,17 @@ function startBot({
             saveJson(prefsFile, prefs);
           }
         }
-        const modelId = models ? resolvePref(models, modelPrefForChannel(prefs, key)).modelId : undefined;
+        const channelPref = modelPrefForChannel(prefs, key);
+        const modelId = models ? resolvePref(models, channelPref).modelId : undefined;
+        if (announceDelegatedModel) {
+          const threadModelLabel = formatModelLabel(models, channelPref);
+          if (threadModelLabel) {
+            await message.channel.send({
+              embeds: [{ description: `🤖 **${name}** · ${threadModelLabel}` }],
+              allowedMentions: { parse: [] },
+            }).catch(() => {});
+          }
+        }
         const waitFor = isDM ? [] : earlierMentionedBots(message, client.user.id);
         if (waitFor.length) {
           task.label = 'Waiting for peer';
@@ -1039,7 +1058,11 @@ function startBot({
                     createdAt: handoffMsg?.createdTimestamp || Date.now(),
                     handoffMessageId: handoffMsg?.id || null,
                   });
-                  const modelTag = item.modelSpec ? ` · ${item.modelSpec}` : '';
+                  const selfModelLabel = target.isSelf && models
+                    ? formatModelLabel(models, resolveThreadModelPref(models, item.modelSpec, modelPrefForChannel(prefs, key)))
+                    : '';
+                  const modelDisplay = selfModelLabel || item.modelSpec;
+                  const modelTag = modelDisplay ? ` · ${modelDisplay}` : '';
                   openedLines.push(`🧵 Opened thread <#${thread.id}> — ${item.title} (${target.isSelf ? name : `<@${target.id}>`}${modelTag})`);
                   if (target.isSelf) {
                     spawnedSelfTurns.push({
