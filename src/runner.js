@@ -30,7 +30,7 @@ const {
 const { agentSettingsView, debateSettingsView } = require('./agent-ui');
 const { debatePeerInstructions, resolveDebateHandoff } = require('./peer-mentions');
 const {
-  parseThreadDelegations, resolveDelegationTarget, threadDelegationInstructions, resolveThreadModelPref,
+  parseThreadDelegations, resolveDelegationTarget, resolveThreadModelPref,
   formatThreadCallback, truncateSummary, recordDelegation, getDelegation,
   completeDelegation, consumeCallbackDelegation, deleteDelegation,
 } = require('./thread-delegation');
@@ -913,7 +913,6 @@ function startBot({
           configuredPrompt?.serverText && `Agent instructions for this server:\n${configuredPrompt.serverText}`,
           configuredPrompt?.channelText && `Role and instructions for this channel:\n${configuredPrompt.channelText}`,
           isDebate && debatePeerInstructions(debatePeers, { respondingToPeer: (message.author.bot && !message.delegatedTurn && !isDelegatedCallback) || Boolean(handoff), finalTurn }),
-          canDelegate && !finalTurn && !optionalReply && threadDelegationInstructions({ selfName: name, peers: threadPeers }),
           activeDelegation?.status === 'open' && `This is a delegated task in a Discord thread for parent channel <#${activeDelegation.parentChannelId}>. Focus on the brief; when complete (and not handing off to another agent), give a clear final summary to report back.`,
           isDelegatedCallback && 'A delegated thread task has completed. Incorporate its result into this channel session and give a brief update to the user.',
           history && `Recent messages in this Discord channel since your last reply (context only):\n${history}`,

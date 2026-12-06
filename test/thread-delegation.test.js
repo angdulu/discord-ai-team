@@ -7,7 +7,6 @@ const path = require("node:path");
 const {
   parseThreadDelegations,
   resolveDelegationTarget,
-  threadDelegationInstructions,
   resolveThreadModelPref,
   formatThreadCallback,
   recordDelegation,
@@ -119,16 +118,6 @@ test("delegation state lifecycle: record, complete once, consume callback once, 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test("threadDelegationInstructions includes self and peers", () => {
-  const text = threadDelegationInstructions({
-    selfName: "Claudebot",
-    peers: [{ displayName: "Geminibot" }],
-  });
-  assert.match(text, /\[\[THREAD:/);
-  assert.match(text, /Claudebot/);
-  assert.match(text, /Geminibot/);
 });
 
 const { EventEmitter } = require("node:events");
@@ -309,7 +298,7 @@ test("end-to-end self-delegation opens thread, runs task, and injects callback i
 
   assert.ok(createdThread, "thread should be created");
   assert.equal(createdThread.name, "Audit parser");
-  assert.match(promptsByChannel[0].prompt, /\[\[THREAD:/);
+  assert.doesNotMatch(promptsByChannel[0].prompt, /\[\[THREAD:/);
   assert.equal(promptsByChannel[1].sessionId, undefined);
   assert.equal(promptsByChannel[2].sessionId, "sess-parent");
   assert.match(promptsByChannel[2].prompt, /Parser audit passed/);

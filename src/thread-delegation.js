@@ -72,22 +72,6 @@ function resolveDelegationTarget(target, { self, peers = [] } = {}) {
   return { ...self, isSelf: true };
 }
 
-function threadDelegationInstructions({ selfName, peers = [] } = {}) {
-  const targets = [
-    `${selfName || "self"} (self, default if omitted)`,
-    ...peers.map((p) => p.displayName || p.name || p.username).filter(Boolean),
-  ];
-  return [
-    "To delegate a self-contained task to a new Discord thread (keeping this channel clean and running in parallel), emit one or more blocks:",
-    "[[THREAD: Short thread title | TargetAgent | optional model/effort]]",
-    "Goal, up to 3 lines of context, and relevant file paths (do not dump full history).",
-    "[[/THREAD]]",
-    `Available thread targets: ${targets.join(", ")}.`,
-    "If model/effort is omitted, the thread inherits this channel\x27s model setting (or default). Example overrides: high, sonnet high, hydrogen low, flash.",
-    "Only open a thread when delegating substantive isolated/parallel work or when asked; when the thread finishes, its summary is posted back here.",
-  ].join("\n");
-}
-
 function resolveThreadModelPref(models, spec, fallbackPref = {}) {
   const base = fallbackPref && typeof fallbackPref === "object" ? { ...fallbackPref } : {};
   if (!Array.isArray(models) || !models.length) return base;
@@ -239,7 +223,6 @@ function deleteDelegation(file, threadId) {
 module.exports = {
   parseThreadDelegations,
   resolveDelegationTarget,
-  threadDelegationInstructions,
   resolveThreadModelPref,
   formatThreadCallback,
   truncateSummary,
