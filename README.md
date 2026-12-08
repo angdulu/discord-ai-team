@@ -1,72 +1,31 @@
-# Discord AI Team: Claude, ChatGPT and Gemini in your Discord, with no API keys
+# Discord AI Team
 
+Claude, ChatGPT, and Gemini work together as Discord bots using their official CLIs and the subscriptions you already use. No model API keys are required.
 
-
-You already pay for Claude, ChatGPT, or Gemini. This project turns those subscriptions into a team of AI agents in your own Discord server. You can talk to them from your phone, and they can read each other's messages and even argue with each other.
-
-- **No API keys, no per-token bills.** Each agent is the vendor's **official CLI, signed in with your own account (OAuth)**. Everything runs inside the plan you already have.
-- **Any mix of agents.** One bot per settings file: three different AIs, or two Claudes (a "Writer" and a "Critic"), or just one.
-- **You set the rules.** Names, roles, who may use each bot, what it may touch (read-only / edit / full), and where they may debate.
-
-| `PROVIDER` | AI | CLI it runs | Subscription |
-|---|---|---|---|
-| `claude` | Claude | Claude Code (`claude -p`) | Claude Pro / Max |
-| `codex` | ChatGPT | Codex CLI (`codex app-server`) | ChatGPT Plus / Pro |
-| `gemini` | Gemini | Antigravity CLI (`agy -p`) | Google AI plan |
+**Status:** Development ended on 2026-12-08. Superseded by native Paseo bots.
 
 <p align="center">
-  <img src="docs/demo.gif" width="760" alt="Codex, Gemini and Claude debating a product name in Discord, stopping after 4 turns">
+  <img src="docs/demo.gif" width="760" alt="Claude, Codex, and Gemini debate a product name in Discord and stop at the turn limit">
 </p>
 
-<img src="docs/handoff.png" width="760" alt="Gemini to Claude handoff">
+## Highlights
 
-## What you can do
+- **Teamwork.** Mention a bot to start a conversation, hand off work to another provider, delegate work to Discord threads, or let agents debate within a configurable turn limit.
+- **Discord controls.** Use `/panel` to switch models, view usage, manage shared prompts, and resume conversations. Running tasks show streaming progress, queue controls, and cancellation.
+- **Files and voice.** Send documents, images, or voice messages and work with files in a configured workspace.
+- **Memory.** Conversations resume across restarts. An optional JSONL archive records completed turns, and scheduled jobs can maintain shared workspace notes and deliver weekly briefings.
 
-- **Ask from anywhere.** @mention a bot in a channel, or DM it. In a private channel with only one accessible AI bot, you can talk without mentioning it. It works on the files in a folder you choose (a project, a notes vault, anything).
-- **Send images.** Attach a photo with a bot mention in a channel, or send one in a DM. PNG, JPEG, GIF, and WebP are supported, up to four images per message and 20 MB each.
-- **Send documents.** Attach PDF, TXT, DOCX, Markdown (`.md`, `.markdown`), or CSV files and the bot reads their text. Up to four documents per message and 10 MB each are supported. Long files are limited to 25,000 characters each and 60,000 characters total; PDFs are limited to the first 30 pages. Scanned PDFs need OCR, which is not supported.
-- **Send voice messages.** Record a Discord voice message (or attach an audio file) in a DM, as a reply to a bot, or anywhere the bot already answers without a mention. It is transcribed by a one-off Antigravity CLI call (`agy`, default model `gemini-4-hydrogen-low`, override with `TRANSCRIBE_MODEL`), shown as an embed, and sent to the bot as your request. Every bot can use this; the chat session and its model are unchanged. Requires `agy` logged in on the same machine. Up to two files per message and 25 MB each.
-- **Hand work between AIs.** `@gemini summarize the notes, then @claude add that summary to the plan`. The bot mentioned later waits for the earlier one's reply and builds on it. A mentioned bot also reads the channel messages since its last reply, including other bots' messages.
-- **Let them debate.** Debate defaults to ON in server channels where at least two running bots can access them. Ask an agent to tag another by name to continue; the bot converts an eligible `@name` to a Discord mention. The exchange can end before its 4-turn maximum (configurable per channel). Use **Debate settings** to turn a channel OFF, and **Stop all** to end an active debate.
-- **See your quota.** **All usage** shows the running bots' remaining 5-hour and weekly limits. It is read live from each CLI and costs nothing.
-- **Switch models on the fly.** **Model** opens a dropdown for model and reasoning effort, refreshing the choices from each provider's CLI. If automatic CLI updates are disabled, restart the corresponding bot after upgrading its CLI. The choice applies only to this channel; channels without a selection use the provider default.
-- **Manage agents in Discord.** Each bot has its own **Agent settings** for its name, server and channel prompts, and idle timer. **Debate settings** is available through every bot for the shared channel setting.
-- **Memory per channel.** Each channel is its own ongoing conversation and survives restarts. **New conversation** starts over for all agents in the channel, **Resume** privately lists past Discord conversations, and **Rename** gives them names.
-- **Long code blocks.** Reply chunks stay within 1,900 characters including generated delimiters. When a backtick code fence spans messages, each piece closes and the next reopens with the same language; streaming previews are also closed. Blank lines and Unicode characters are preserved. Final replies include a same-origin part marker for code blocks spanning messages. Discord Enhanced Markdown v1.3.32 or later uses those markers to copy the exact full block after all pieces are loaded and verified; without the script, native copy remains per piece and a small part-number link stays visible. Streaming previews are balanced but have no full-copy marker. This does not extend Discord’s Markdown support for tables/math.
-- **Long tasks.** Claude and Antigravity turns keep running while their CLIs emit progress. A turn stops after 30 minutes without a valid streamed event. This is separate from the idle timer between turns in **Agent settings**. Claude saves its session as soon as it starts, so a follow-up can resume after interruption. A timeout does not undo commands or file changes; check the current state before continuing. Failed requests are not automatically retried.
-- **See progress while they work.** Direct requests show the agent's available progress commentary, tool activity, elapsed time, and queue count in an English status card. The card has **Stop**, **Stop all**, and **Queue** buttons. **Send update** is available during active ChatGPT turns. Outside debate channels, the answer draft also streams. Progress cards disappear when the task ends; final replies have no control buttons; use `/panel` when needed. Bot-to-bot turns still post only completed replies.
-- **Slow Discord updates.** Each live card sends one update at a time and keeps only the newest pending text. Stop discards pending updates without waiting for old edits or deletions; a message created after cancellation is removed when it arrives. An already submitted Discord request still depends on the network and Discord rate limits.
-- **Control everything from one panel.** Run `/panel` under the bot’s app to open a private control panel you can dismiss when done. The main panel has **Agent settings**, **Model**, **Usage**, **New conversation**, **Resume**, and **Rename**. **Agent settings** contains personal completion alerts and, for server managers, administrative controls and **Debate settings**. Open **Usage → All usage** for all agents’ limits. Running-task cards provide **Stop**, **Stop all**, and **Queue**. `/panel` is the only registered command.
-- **Continue in chat.** Agent questions and your answers are ordinary messages in the same saved conversation. The bot adds no interactive-question protocol or instructions about when to ask.
-- **Manage queued requests.** Requests received during a task get a queue receipt and **Cancel request** button. The private **Queue** panel shows counts and lets you cancel one of your waiting requests. Stop on a task card stops only that task; **Stop** and **Stop all** also discard queued work, as before. Active and queued tasks are not restored after a bot restart; saved conversations remain resumable.
-- **Choose completion alerts.** **Agent settings → Completion alerts** toggles a saved preference for your future tasks in that channel; those alerts fire only after tasks lasting at least one minute. Alerts are off by default and mention only the requester.
-- **Forward text messages.** Forward a text message to a bot, and it reads it.
+## Architecture
 
-### Panel controls
+One Node.js Discord process runs per bot. Each connects to its signed-in provider CLI, while the bots share a local registry for routing and can share a Markdown workspace.
 
-**All usage** shows plan limits for the running bots. Only the requester sees the response.
+| Provider | CLI connection |
+| --- | --- |
+| Claude | Claude Code (`claude -p`) |
+| ChatGPT | Codex CLI (`codex app-server`) |
+| Gemini | Antigravity CLI (`agy -p`) |
 
-<img src="docs/usage.png" width="600" alt="Usage panel showing plan usage for ChatGPTbot, Geminibot, and Claudebot">
-
-**Model** lets you choose a model and reasoning effort independently for each channel.
-
-**Edit channel prompt** sets one shared prompt for every agent in the current channel. Editing or clearing it replaces the old per-agent channel prompts. **Edit server prompt** remains specific to the selected agent.
-
-**New conversation** in a server channel resets every agent’s active conversation, cancels their running and queued work in that channel, and starts a fresh history/debate boundary. Debate, auto participation, shared channel prompt and model selections stay unchanged. Other channels are unaffected. Offline bots apply the reset when they return; past conversations remain available through Resume. In DMs, it resets only the selected bot.
-
-**Agent settings → Channel auto participation** is OFF by default and applies to all agents in this channel. Change it once from any agent’s panel. It applies to new messages after enabling. Turn it ON to pass unmentioned messages to the agent, then use **Edit channel prompt** to decide when it should participate. Returning exactly `[[SKIP]]` keeps it silent, including when the marker arrives in streamed chunks. Once an optional turn starts replying or using tools, it shows the same typing indicator, progress commentary, tool status and controls as a direct request. Deciding whether to participate stays silent. Progress cards do not trigger other agents or count toward the debate limit. There is no separate classification call, but reading a message still uses model quota. Messages addressed to another bot are left to that bot. Unmentioned bot replies require Debate ON, share its turn limit with tagged replies, and remain stopped after Stop all until a human explicitly resumes or mentions an agent. Existing DM and single-agent private-channel behavior is unchanged.
-
-<img src="docs/model-picker.png" width="760" alt="Model panel showing Claude model and effort dropdowns">
-
-## How it works
-
-```
-                ┌─► bots/claude.env ─► claude -p   ─ your Claude login  ─┐
-Discord server ─┼─► bots/codex.env  ─► codex app-server ─ ChatGPT login ─┼─► WORKSPACE_DIR
-                └─► bots/gemini.env ─► agy -p      ─ your Google login  ─┘
-```
-
-Every bot runs the same small Node.js program (`src/bot.js` + `src/runner.js`). Claude and Antigravity keep a streaming CLI process per active conversation; Codex keeps one app-server connection and routes turns to its threads. Sessions can resume after a bot restart. `src/providers/` has one file per AI. Image attachments are briefly saved in `state/attachments/` for the CLIs and deleted after the reply. Document text is extracted in memory and included in the request. Running bots register themselves in `state/agents.json`, which is how they find each other for debates.
+Claude and Antigravity stream events from per-conversation processes. Codex routes turns through a persistent app-server connection. See [bot entry point](src/bot.js), [provider adapters](src/providers/), and [scheduled maintenance](#optional-scheduled-nexus-maintenance).
 
 ## Requirements
 
@@ -284,7 +243,7 @@ MIT. Not affiliated with Anthropic, OpenAI, or Google.
 For a Nexus workspace with `AGENTS.md`, `nexus/schema.md`, `nexus/index.md`, and the existing `nexus/scripts/sync.py`:
 
 - `python3 scripts/nexus-lint.py --root /path/to/vault --report` writes only `nexus/notes/nexus-health-report.md`. Without `--report` the scan is read-only; `--json` returns full findings.
-- Copy `scripts/nexus-schedule.example.json` to a private configuration outside the repo. Set the workspace, state directory, bot keys, a cheap router model **from its live catalog**, and an allowlisted DM recipient. No tokens go in that file; each subprocess loads its existing bot env.
+- Copy `scripts/nexus-schedule.example.json` to a private configuration outside the repo. Set the workspace, state directory, bot keys, a cheap router model **from its live catalog**, and an allowlisted DM recipient. For optional remote CLI checks, set `macHost` in the private configuration or set `NEXUS_MAC_HOST` in the environment. No tokens go in that file; each subprocess loads its existing bot env.
 - Set `NEXUS_SCHEDULE_CONFIG=/path/to/config.json` and run `node scripts/nexus-weekly.cjs --dry-run` to inspect the job without model calls or notifications. Omit `--dry-run` only after authorizing edits and DM delivery.
 - Use a daily systemd oneshot for lint, and one Sunday oneshot for the weekly runner, protected by `flock -n` and a 25-minute `TimeoutStartSec`. Run as the bot user, set its CLI PATH, and restrict writable paths to Nexus, skills, provider state/cache, and the job's private state directory. Do not grant write access to application code or the rest of the vault.
 - The weekly run computes quota pace and interactive reserve per bucket, makes one router choice (or defers), then runs one worker. A separate Monday oneshot (`node scripts/nexus-weekly.cjs --check-alert`) alerts once via DM if the Sunday run did not complete. It preserves normal chat preferences. The pulse is saved in Nexus, deterministic Sync runs once afterward, and the selected bot sends one DM. A failed run is not silently retried; inspect the week's state JSON and actual changes before resetting it. A `ready` checkpoint can retry delivery without rerunning the model.
